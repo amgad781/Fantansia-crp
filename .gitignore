@@ -9,22 +9,29 @@ __pycache__/
 *$py.class
 .pytest_cache/
 
-# Runtime logs, NiceGUI storage, and database backups/exports
+# Runtime data, SQLite databases, logs, and exports
+data/*.db
+data/*.db-*
+data/*.log
+data/.app.lock
 data/.nicegui/
 data/logs/
 data/backups/
 data/exports/
-data/*.db-shm
-data/*.db-wal
 *.xlsx
 
-# Build artifacts
+# Build artifacts (keep .spec files for reproducibility)
 build/
 dist/
-*.spec
+Output/
 
 # OS & Editor files
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+
+# Temporary scans and dumps
+scan *
+*.baseline*
+docx_dump.xml

@@ -5,9 +5,6 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from reportlab.graphics.barcode import qr
-from reportlab.graphics.shapes import Drawing
-from reportlab.graphics import renderPDF
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.units import mm
@@ -157,16 +154,35 @@ def build_student_id_card_pdf(out_path: Path, data: dict[str, Any]) -> Path:
     draw_r(c, rx, cy + ch - 54 * mm, f"المجموعة: {group_label}", REG, 8.5, MUTED)
     draw_r(c, rx, cy + ch - 60.5 * mm, f"طوارئ ولي الأمر: {mobile}", REG, 8.5, MUTED)
 
-    # QR Code on the left side for fast check-in
+    # QR Code on the left side for fast check-in (with resilient fallback)
     qr_payload = f"FANTASIA-SID:{sid}"
-    qr_widget = qr.QrCodeWidget(qr_payload)
-    bounds = qr_widget.getBounds()
-    qw = bounds[2] - bounds[0]
-    qh = bounds[3] - bounds[1]
     qr_size = 28 * mm
-    d = Drawing(qr_size, qr_size, transform=[qr_size / qw, 0, 0, qr_size / qh, 0, 0])
-    d.add(qr_widget)
-    renderPDF.draw(d, c, cx + 5 * mm, cy + 14 * mm)
+    qr_drawn = False
+    try:
+        from reportlab.graphics.barcode import qr
+        from reportlab.graphics.shapes import Drawing
+        from reportlab.graphics import renderPDF
+
+        qr_widget = qr.QrCodeWidget(qr_payload)
+        bounds = qr_widget.getBounds()
+        qw = bounds[2] - bounds[0]
+        qh = bounds[3] - bounds[1]
+        d = Drawing(qr_size, qr_size, transform=[qr_size / qw, 0, 0, qr_size / qh, 0, 0])
+        d.add(qr_widget)
+        renderPDF.draw(d, c, cx + 5 * mm, cy + 14 * mm)
+        qr_drawn = True
+    except Exception:
+        pass
+
+    if not qr_drawn:
+        # Fallback: draw a clean ID badge badge box if barcode module is unavailable
+        c.setFillColor(colors.HexColor("#F8FAFC"))
+        c.setStrokeColor(NAVY)
+        c.setLineWidth(1)
+        c.roundRect(cx + 5 * mm, cy + 14 * mm, qr_size, qr_size, 2 * mm, stroke=1, fill=1)
+        draw_c(c, cx + 5 * mm + qr_size / 2, cy + 14 * mm + qr_size / 2 + 2 * mm, f"#{sid}", BOLD, 14, NAVY)
+        draw_c(c, cx + 5 * mm + qr_size / 2, cy + 14 * mm + qr_size / 2 - 4 * mm, "STUDENT ID", REG, 6.5, MUTED)
+
     draw_c(c, cx + 5 * mm + qr_size / 2, cy + 9 * mm, f"ID: {sid}", BOLD, 9, NAVY)
 
     c.showPage()
