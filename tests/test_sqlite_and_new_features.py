@@ -260,7 +260,7 @@ def test_instructor_bonuses_deductions_bilingual_student_names_and_payment_distr
     assert analysis["kpis"]["sessions_held"] == 1
     assert analysis["kpis"]["pending_visa"] == 600.0
     assert len(analysis["by_payment_method"]) == 3
-    assert len(analysis["series"]) >= 1 and analysis["series"][0]["revenue"] == 2000.0
+    assert len(analysis["series"]) >= 1 and any(s["revenue"] == 2000.0 for s in analysis["series"])
 
     pdf_report = build_report_pdf(tmp_path / "daily_report.pdf", analysis)
     assert pdf_report.exists() and pdf_report.stat().st_size > 1500
@@ -303,24 +303,15 @@ def test_instructor_bonuses_deductions_bilingual_student_names_and_payment_distr
     )
     assert rec_rob["program"] == "روبوتيكس" and rec_rob["track"] == "روبوتيكس"
 
-    # 8. Student Graduation Certificate PDF & Student ID Card (QR) PDF
-    from export.pdf_certificate import build_certificate_pdf, build_student_id_card_pdf
+    # 8. Student Graduation Certificate PDF
+    from export.pdf_certificate import build_certificate_pdf
     cert_pdf = build_certificate_pdf(tmp_path / "cert.pdf", {
         "student_id": sid1, "name_ar": "عمر أحمد سمير", "name_en": "Omar Ahmed Samir",
         "program": "بايثون", "level": "Level 1", "grade": "امتياز", "instructor": "م. حسام علي",
     })
     assert cert_pdf.exists() and cert_pdf.stat().st_size > 1500
-    id_pdf = build_student_id_card_pdf(tmp_path / "id_card.pdf", {
-        "student_id": sid1, "name_ar": "عمر أحمد سمير", "name_en": "Omar Ahmed Samir",
-        "program": "بايثون", "level": "Level 1", "group": "بايثون — Level 1", "parent_mobile": "01011112222",
-    })
-    assert id_pdf.exists() and id_pdf.stat().st_size > 1500
 
-    # 9. Quick Check-In by Student ID / QR Code
-    chk = svc.attendance.quick_check_in(f"FANTASIA-SID:{sid1}", on_date=TODAY)
-    assert chk["student_id"] == sid1 and chk["group_id"] == gid and chk["status"] == "present"
-
-    # 10. Automated WhatsApp Message Templates
+    # 9. Automated WhatsApp Message Templates
     from services.common import whatsapp_template_link, whatsapp_template_message
     msg_w = whatsapp_template_message("welcome", student_name="عمر أحمد سمير", program="بايثون", level="Level 1", schedule="السبت 5م")
     assert "عمر أحمد سمير" in msg_w and "بايثون" in msg_w

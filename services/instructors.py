@@ -19,16 +19,19 @@ class InstructorService:
         self.repo = svc.repo
 
     # -------------------------------------------------------------------- master
-    def add(self, name: str, phone: str = "", hourly_rate: float = 0) -> int:
+    def add(self, name: str, phone: str = "", hourly_rate: float = 0, pay_cycle: str = "monthly") -> int:
         name = " ".join((name or "").split())
         if len(name) < 2:
             raise ServiceError("اكتب اسم المدرب.")
         if hourly_rate is None or hourly_rate <= 0:
             raise ServiceError("سعر الساعة يجب أن يكون أكبر من صفر.")
+        if pay_cycle not in ("monthly", "every_4_lessons"):
+            pay_cycle = "monthly"
         with self.repo.transaction():
             iid = self.repo.next_id(Sheet.INSTRUCTORS)
             self.repo.append(Sheet.INSTRUCTORS, dict(instructor_id=iid, name=name, phone=phone,
-                                                     hourly_rate=hourly_rate, status="active"))
+                                                     hourly_rate=hourly_rate, pay_cycle=pay_cycle,
+                                                     status="active"))
             self.repo.append(Sheet.RATE_HISTORY, dict(instructor_id=iid, effective_from=_ALWAYS,
                                                       hourly_rate=hourly_rate))
         return iid
@@ -46,6 +49,84 @@ class InstructorService:
                 self.repo.append(Sheet.RATE_HISTORY, dict(instructor_id=instructor_id,
                                                           effective_from=effective_from, hourly_rate=new_rate))
             self.repo.update(Sheet.INSTRUCTORS, {"instructor_id": instructor_id}, {"hourly_rate": new_rate})
+
+    def update_payment_system(self, instructor_id: int, *,
+                              name: Optional[str] = None,
+                              phone: Optional[str] = None,
+                              status: Optional[str] = None,
+                              hourly_rate: Optional[float] = None,
+                              pay_cycle: Optional[str] = None,
+                              effective_from: Optional[date] = None,
+                              apply_to_all_groups: bool = False,
+                              group_settings: Optional[dict[int, dict[str, Any]]] = None) -> None:
+        """Update instructor profile and payment system (base rate, pay cycle, and per-group payment systems)."""
+        ins = self.repo.get(Sheet.INSTRUCTORS, instructor_id=instructor_id)
+        if not ins:
+            raise ServiceError("المدرب غير موجود.")
+
+        ins_changes: dict[str, Any] = {}
+        if name is not None:
+            clean_name = " ".join(name.split())
+            if len(clean_name) < 2:
+                raise ServiceError("اكتب اسم المدرب.")
+            ins_changes["name"] = clean_name
+
+        if phone is not None:
+            ins_changes["phone"] = phone
+
+        if status is not None:
+            if status not in ("active", "inactive"):
+                raise ServiceError("حالة المدرب غير صالحة.")
+            ins_changes["status"] = status
+
+        if pay_cycle is not None:
+            if pay_cycle not in ("monthly", "every_4_lessons"):
+                raise ServiceError("نظام الصرف يجب أن يكون «شهري» أو «كل 4 حصص».")
+            ins_changes["pay_cycle"] = pay_cycle
+
+        if hourly_rate is not None:
+            if hourly_rate <= 0:
+                raise ServiceError("سعر الساعة يجب أن يكون أكبر من صفر.")
+            ins_changes["hourly_rate"] = hourly_rate
+
+        with self.repo.transaction():
+            if hourly_rate is not None:
+                eff = effective_from or today()
+                if self.repo.get(Sheet.RATE_HISTORY, instructor_id=instructor_id, effective_from=eff):
+                    self.repo.update(Sheet.RATE_HISTORY, {"instructor_id": instructor_id, "effective_from": eff},
+                                     {"hourly_rate": hourly_rate})
+                else:
+                    self.repo.append(Sheet.RATE_HISTORY, dict(instructor_id=instructor_id, effective_from=eff,
+                                                              hourly_rate=hourly_rate))
+
+            if ins_changes:
+                self.repo.update(Sheet.INSTRUCTORS, {"instructor_id": instructor_id}, ins_changes)
+
+            if apply_to_all_groups:
+                for g in self.repo.read(Sheet.GROUPS):
+                    if g.instructor_id == instructor_id:
+                        g_ch: dict[str, Any] = {}
+                        if hourly_rate is not None:
+                            g_ch["instructor_hourly_rate"] = hourly_rate
+                        if pay_cycle is not None:
+                            g_ch["pay_cycle"] = pay_cycle
+                        if g_ch:
+                            self.repo.update(Sheet.GROUPS, {"group_id": g.group_id}, g_ch)
+
+            if group_settings:
+                for gid, g_data in group_settings.items():
+                    g = self.repo.get(Sheet.GROUPS, group_id=gid)
+                    if g and g.instructor_id == instructor_id:
+                        g_ch: dict[str, Any] = {}
+                        if "rate" in g_data:
+                            r = g_data["rate"]
+                            g_ch["instructor_hourly_rate"] = float(r) if (r is not None and str(r).strip() != "") else None
+                        if "pay_cycle" in g_data:
+                            cyc = g_data["pay_cycle"]
+                            if cyc in ("monthly", "every_4_lessons"):
+                                g_ch["pay_cycle"] = cyc
+                        if g_ch:
+                            self.repo.update(Sheet.GROUPS, {"group_id": gid}, g_ch)
 
     def update(self, instructor_id: int, changes: dict[str, Any]) -> None:
         self.repo.update(Sheet.INSTRUCTORS, {"instructor_id": instructor_id}, changes)
@@ -177,9 +258,12 @@ class InstructorService:
                 (0.0, 0.0, "") if group_id else self._adjustments(led, ins.instructor_id, d_from, d_to)
             )
             r_ms = ms_by_ins.get(ins.instructor_id, [])
+            cycle = getattr(ins, "pay_cycle", "monthly") or "monthly"
+            cycle_label = "كل 4 حصص" if cycle == "every_4_lessons" else "شهري"
             out.append(dict(
                 instructor_id=ins.instructor_id, name=ins.name, phone=ins.phone or "—",
                 status=ins.status, rate=ins.hourly_rate,
+                pay_cycle=cycle, pay_cycle_label=cycle_label,
                 groups_info=" ، ".join(groups_by_ins.get(ins.instructor_id, [])) or "—",
                 sessions=len(ss),
                 hours=round(sum(s.hours or 0 for s in ss), 2),
@@ -343,7 +427,8 @@ class InstructorService:
         out = []
         for g in sorted(ins_groups, key=lambda gr: gr.group_id):
             cycle = getattr(g, "pay_cycle", "monthly") or "monthly"
-            r = g.instructor_hourly_rate if getattr(g, "instructor_hourly_rate", None) is not None else (
+            has_custom = getattr(g, "instructor_hourly_rate", None) is not None
+            r = g.instructor_hourly_rate if has_custom else (
                 led.instructors[instructor_id].hourly_rate if instructor_id in led.instructors else 0
             )
             held = [s for s in led.sessions.values() if s.group_id == g.group_id and s.instructor_id == instructor_id and s.status == "held"]
@@ -354,6 +439,8 @@ class InstructorService:
                 level=g.level or "",
                 schedule=g.schedule or "",
                 rate=r,
+                custom_rate=g.instructor_hourly_rate if has_custom else None,
+                has_custom_rate=has_custom,
                 pay_cycle=cycle,
                 pay_cycle_label="كل 4 حصص" if cycle == "every_4_lessons" else "شهري",
                 held_sessions_count=len(held),

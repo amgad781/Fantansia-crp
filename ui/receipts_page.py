@@ -1,9 +1,12 @@
 """Cash receipts: issue, list, export PDF, cancel (build-plan step 3)."""
 from __future__ import annotations
 
+import shutil
+import uuid
+from pathlib import Path
 from typing import Any, Optional
 
-from nicegui import ui
+from nicegui import events, ui
 
 import config
 from core.context import AppContext
@@ -14,10 +17,14 @@ from ui.components import (DateField, STATUS_AR, STATUS_COLOR, card, col, data_t
 
 ITEM_AR = {"monthly": "اشتراك شهري", "contest": "تسجيل مسابقة", "other": "أخرى"}
 
+# Payment methods that require a screenshot
+_SCREENSHOT_METHODS = {"instapay", "vodafone_cash"}
+
 
 def body(ctx: AppContext) -> None:
     svc = ctx.svc
-    state: dict[str, Any] = {"student": ctx.nav.pop("student_id", None), "enr": None}
+    state: dict[str, Any] = {"student": ctx.nav.pop("student_id", None), "enr": None,
+                              "screenshot_path": None}
     flt: dict[str, Any] = {"q": "", "method": "", "settlement": "", "status": ""}
 
     # ------------------------------------------------------------------ helpers
@@ -59,6 +66,12 @@ def body(ctx: AppContext) -> None:
         enr.set_options(opts, value=next(iter(opts), None))
         suggest()
 
+    def on_method_change(e) -> None:
+        is_visa = e.value == "visa"
+        is_screenshot = e.value in _SCREENSHOT_METHODS
+        visa_box.set_visibility(is_visa)
+        screenshot_box.set_visibility(is_screenshot)
+
     # ----------------------------------------------------------------- layout
     with ui.row().classes("w-full items-center justify-between"):
         C.section_title("الإيصالات", "إيصال استلام نقدية / مدفوعات إلكترونية وفيزا")
@@ -78,12 +91,53 @@ def body(ctx: AppContext) -> None:
             ui.label("طريقة الدفع").classes("muted text-sm")
             method = ui.toggle(
                 config.PAYMENT_METHODS_AR, value="cash",
-                on_change=lambda e: visa_box.set_visibility(e.value == "visa"),
+                on_change=on_method_change,
             ).props("no-caps unelevated toggle-color=primary")
+
+            # Visa box — shown only for visa
             with ui.column().classes("w-full gap-1 p-2 rounded-lg").style("background:#FFF7ED;border:1px solid #FED7AA") as visa_box:
                 ui.label("معاملات الفيزا تُسجّل افتراضيًا كـ «معلّق (قيد التحصيل)» حتى تأكيد دخولها حساب الأكاديمية.").classes("text-xs text-warning")
                 bank_ref = ui.input("رقم مرجع الفيزا / Auth Code (اختياري)").props("outlined dense").classes("w-full")
             visa_box.set_visibility(False)
+
+            # Screenshot box — shown for instapay & vodafone_cash
+            with ui.column().classes("w-full gap-2 p-3 rounded-lg").style("background:#F0FDF4;border:1px solid #86EFAC") as screenshot_box:
+                ui.label("📎 أرفق صورة إيصال الدفع الإلكتروني").classes("text-sm font-bold text-positive")
+                screenshot_preview = ui.image("").classes("w-full rounded-lg").style("max-height:180px;object-fit:contain;display:none")
+
+                def handle_upload(e: events.UploadEventArguments) -> None:
+                    """Save the uploaded screenshot to disk and update state."""
+                    config.PAYMENT_SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+                    suffix = Path(e.name).suffix.lower() or ".jpg"
+                    filename = f"pay_{uuid.uuid4().hex[:12]}{suffix}"
+                    dest = config.PAYMENT_SCREENSHOTS_DIR / filename
+                    with open(dest, "wb") as f:
+                        f.write(e.content.read())
+                    state["screenshot_path"] = str(dest)
+                    # Show preview using NiceGUI static files route
+                    rel = dest.relative_to(config.DATA_DIR)
+                    screenshot_preview.set_source(f"/data/{rel.as_posix()}")
+                    screenshot_preview.style("display:block")
+                    ok("تم رفع صورة الإيصال ✓")
+
+                uploader = ui.upload(
+                    label="اختر صورة أو اسحبها هنا",
+                    on_upload=handle_upload,
+                    auto_upload=True,
+                    max_file_size=5_000_000,
+                ).props("accept=image/* flat bordered").classes("w-full")
+
+                def clear_screenshot() -> None:
+                    state["screenshot_path"] = None
+                    screenshot_preview.set_source("")
+                    screenshot_preview.style("display:none")
+                    uploader.reset()
+
+                ui.button("إزالة الصورة", icon="delete", on_click=clear_screenshot) \
+                    .props("flat no-caps dense color=negative").classes("self-end")
+
+            screenshot_box.set_visibility(False)
+
             cost = ui.select(svc.groups.list_programs(), label="مركز التكلفة", value=None, with_input=True,
                              new_value_mode="add-unique", clearable=True).props("outlined dense").classes("w-full")
             desc = ui.input("البيان").props("outlined dense").classes("w-full")
@@ -106,17 +160,38 @@ def body(ctx: AppContext) -> None:
             table = data_table([col("serial", "المسلسل", sortable=True), col("date", "التاريخ", sortable=True),
                                 col("student", "الطالب"), col("amount_label", "المبلغ"), col("method", "الطريقة"),
                                 col("settlement_label", "التحصيل"), col("description", "البيان"),
-                                col("status_label", "الحالة"), col("actions", "")],
+                                col("has_screenshot", "إيصال صورة"), col("status_label", "الحالة"), col("actions", "")],
                                [], "serial", page_size=12, no_data="لا توجد إيصالات")
             C.badge_cell(table, "status_label", "color", "status_label")
             C.badge_cell(table, "settlement_label", "settlement_color", "settlement_label")
             C.action_buttons(table, [("pdf", "picture_as_pdf", "تصدير PDF", "primary"),
+                                     ("screenshot", "image", "عرض صورة الدفع", "teal", "props.row.has_screenshot_bool"),
                                      ("cancel", "block", "إلغاء الإيصال", "negative", "props.row.can_cancel")])
 
             @guarded
             def pdf(e) -> None:
                 C.pdf_dialog(ex.export_receipt(ctx, e.args["serial"], reprint=True), "تم تصدير الإيصال")
             table.on("pdf", pdf)
+
+            @guarded
+            def view_screenshot(e) -> None:
+                rows = svc.receipts.rows(student_id=None)
+                row = next((r for r in rows if r["serial"] == e.args["serial"]), None)
+                if not row or not row.get("payment_screenshot"):
+                    ui.notify("لا توجد صورة مرفقة لهذا الإيصال", type="warning")
+                    return
+                img_path = Path(row["payment_screenshot"])
+                if not img_path.exists():
+                    ui.notify("ملف الصورة غير موجود", type="warning")
+                    return
+                with ui.dialog() as img_dialog, ui.card().classes("p-4 items-center gap-3"):
+                    ui.label(f"صورة إيصال الدفع — رقم {e.args['serial']}").classes("font-bold")
+                    rel = img_path.relative_to(config.DATA_DIR)
+                    ui.image(f"/data/{rel.as_posix()}").classes("rounded-lg").style("max-width:600px;max-height:500px")
+                    ui.button("إغلاق", on_click=img_dialog.close).props("flat no-caps")
+                img_dialog.open()
+
+            table.on("screenshot", view_screenshot)
             table.on("cancel", lambda e: C.reason_dialog(
                 f"إلغاء الإيصال رقم {e.args['serial']}",
                 lambda reason, s=e.args["serial"]: (svc.receipts.reverse(s, reason), ok("تم إلغاء الإيصال"), refresh())))
@@ -132,6 +207,9 @@ def body(ctx: AppContext) -> None:
             r["settlement_label"] = "معلّق" if st == "pending" else "في الحساب"
             r["settlement_color"] = "warning" if st == "pending" else "positive"
             r["can_cancel"] = r["status"] == "active"
+            has = bool(r.get("payment_screenshot"))
+            r["has_screenshot_bool"] = has
+            r["has_screenshot"] = "✅ مرفقة" if has else "—"
         set_rows(table, rows)
         serial_label.set_text(f"رقم الإيصال القادم: {svc.receipts.next_serial()}")
 
@@ -139,14 +217,23 @@ def body(ctx: AppContext) -> None:
     def save() -> None:
         if not student.value:
             raise ServiceError("اختر الطالب.")
-        rec = svc.receipts.create(student_id=int(student.value), amount=float(amount.value or 0),
-                                  method=method.value, enrollment_id=int(enr.value) if enr.value else None,
-                                  cost_center=cost.value, description=desc.value, on_date=rdate.get(),
-                                  bank_ref=(bank_ref.value or "").strip() or None)
+        # Validate screenshot for instapay/vodafone_cash
+        if method.value in _SCREENSHOT_METHODS and not state.get("screenshot_path"):
+            ui.notify("يرجى إرفاق صورة إيصال الدفع لطريقة الدفع المختارة", type="warning", position="top")
+            return
+        rec = svc.receipts.create(
+            student_id=int(student.value), amount=float(amount.value or 0),
+            method=method.value, enrollment_id=int(enr.value) if enr.value else None,
+            cost_center=cost.value, description=desc.value, on_date=rdate.get(),
+            bank_ref=(bank_ref.value or "").strip() or None,
+            payment_screenshot=state.get("screenshot_path"),
+        )
         refresh()
         amount.set_value(None)
         desc.set_value("")
         bank_ref.set_value("")
+        clear_screenshot()
+        state["screenshot_path"] = None
         _success_dialog(ctx, rec)
         suggest()
 

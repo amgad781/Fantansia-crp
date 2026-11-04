@@ -13,7 +13,7 @@ from typing import Optional
 import config
 from core.audit import Action
 from core.schemas import Sheet
-from export.pdf_certificate import build_certificate_pdf, build_student_id_card_pdf
+from export.pdf_certificate import build_certificate_pdf
 from export.pdf_evaluation import build_evaluation_pdf
 from export.pdf_instructor import build_instructor_pdf
 from export.pdf_payslip import build_payroll_summary_pdf, build_payslip_pdf
@@ -77,30 +77,6 @@ def export_student_certificate(
             pdf_path=str(path),
         )
     ctx.audit.log(Action.EXPORT_PDF, Sheet.STUDENTS.value, f"cert|{student_id}")
-    return path
-
-
-def export_student_id_card(ctx, student_id: int) -> Path:
-    from services.students import transliterate_ar_to_en
-    led = ctx.svc.ledger()
-    st = led.students.get(student_id)
-    if not st:
-        from services.common import ServiceError
-        raise ServiceError("الطالب غير موجود.")
-    enrs = led.student_enrollments(student_id)
-    grp = led.groups.get(enrs[0].group_id) if enrs else None
-    name_en = getattr(st, "name_en", None) or transliterate_ar_to_en(st.name_ar)
-    data = dict(
-        student_id=st.student_id,
-        name_ar=st.name_ar,
-        name_en=name_en,
-        program=grp.cost_center if grp else "—",
-        group_label=f"#{grp.group_id} ({grp.schedule or grp.level or ''})" if grp else "—",
-        parent_mobile=st.parent_mobile or st.parent_whatsapp or "—",
-    )
-    path = config.EXPORT_DIR / "id_cards" / f"id_card_{st.student_id}.pdf"
-    build_student_id_card_pdf(path, data)
-    ctx.audit.log(Action.EXPORT_PDF, Sheet.STUDENTS.value, f"idcard|{student_id}")
     return path
 
 

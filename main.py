@@ -105,6 +105,8 @@ def main() -> None:
 
     if config.ASSETS_DIR.exists():
         app.add_static_files("/assets", str(config.ASSETS_DIR))
+        config.PAYMENT_SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+        app.add_static_files("/data", str(config.DATA_DIR))
     register_all(ctx)
 
     ui.run(

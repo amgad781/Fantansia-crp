@@ -8,6 +8,7 @@ from nicegui import ui
 
 import config
 from core.context import AppContext
+from core.schemas import Sheet
 from export import service as ex
 from services.common import ServiceError, money, today
 from ui import components as C
@@ -71,6 +72,7 @@ def body(ctx: AppContext) -> None:
         rows = svc.instructors.summary(lo, hi, f["q"], group_id=gid)
         for r in rows:
             r.update(id=r["instructor_id"], rate_label=money(r["rate"]),
+                     pay_cycle_label=r.get("pay_cycle_label") or "شهري",
                      groups_label=r.get("groups_info") or "—",
                      gross_label=money(r["gross"]),
                      bonus_label=money(r.get("bonuses", 0)),
@@ -115,6 +117,7 @@ def body(ctx: AppContext) -> None:
             ui.space()
             period_label = ui.label("").classes("muted text-sm")
         table = data_table([col("id", "#", sortable=True), col("name", "المدرب", sortable=True),
+                            col("pay_cycle_label", "نظام الصرف"),
                             col("rate_label", "السعر الأساسي"), col("groups_label", "المجموعات وأسعارها"),
                             col("sessions", "الحصص"),
                             col("hours_label", "الساعات"), col("gross_label", "أجر الحصص"),
@@ -123,6 +126,7 @@ def body(ctx: AppContext) -> None:
                            [], "id", no_data="لا يوجد مدربون مطابقون")
         table.add_slot("body-cell-due_label", '<q-td :props="props"><b style="color:var(--c-primary)">{{ props.value }}</b></q-td>')
         C.action_buttons(table, [("details", "visibility", "التفاصيل والحصص", "primary"),
+                                 ("edit", "edit", "تعديل نظام صرف وبيانات المدرب", "primary"),
                                  ("adjust", "exposure", "مكافآت / خصومات المدرب", "warning"),
                                  ("pay", "payments", "تسجيل دفعة", "positive", "props.row.can_pay"),
                                  ("cycles", "tune", "نظام صرف المجموعات (شهري / كل 4 حصص)", "secondary"),
@@ -131,6 +135,7 @@ def body(ctx: AppContext) -> None:
         tot = ui.label("").classes("font-bold text-sm p-2 rounded-lg").style("background:var(--c-primary-light)")
         table.on("rowClick", lambda e: _details(ctx, e.args[1]["instructor_id"], current_period(), refresh))
         table.on("details", lambda e: _details(ctx, e.args["instructor_id"], current_period(), refresh))
+        table.on("edit", lambda e: _edit_instructor_dialog(ctx, e.args["instructor_id"], refresh))
         table.on("adjust", lambda e: _adjust_dialog(ctx, e.args, current_period(), refresh))
         table.on("pay", lambda e: _pay_dialog(ctx, e.args, current_period(), refresh))
         table.on("cycles", lambda e: _group_pay_cycle_dialog(ctx, e.args["instructor_id"], refresh))
@@ -256,21 +261,149 @@ def _pay_milestone_dialog(ctx: AppContext, m: dict, on_saved=None) -> None:
 
 
 def _add_dialog(ctx: AppContext, on_saved) -> None:
-    with ui.dialog() as d, ui.card().classes("p-5 gap-3").style("width:420px;max-width:96vw"):
+    with ui.dialog() as d, ui.card().classes("p-5 gap-3").style("width:440px;max-width:96vw"):
         ui.label("مدرب جديد").classes("text-lg font-bold")
         name = ui.input("اسم المدرب *").props("outlined dense").classes("w-full")
         phone = ui.input("الموبايل").props("outlined dense").classes("w-full")
         rate = C.num_input("سعر الساعة *", None, "100%", "ج.م / ساعة")
+        with ui.row().classes("w-full items-center justify-between p-2 rounded-lg border").style("background:#F8FAFC"):
+            with ui.column().classes("gap-0"):
+                ui.label("نظام صرف المستحقات:").classes("text-xs font-bold")
+                ui.label("شهري أو كل 4 حصص (يمكن تعديله لاحقاً)").classes("text-[11px] muted")
+            pay_cycle = ui.toggle(
+                {"monthly": "شهري", "every_4_lessons": "كل 4 حصص"},
+                value="monthly",
+            ).props("dense no-caps unelevated toggle-color=primary")
         with ui.row().classes("justify-end gap-2 w-full"):
             ui.button("إلغاء", on_click=d.close).props("flat no-caps")
 
             @guarded
             def save() -> None:
-                ctx.svc.instructors.add(name.value or "", phone.value or "", float(rate.value or 0))
+                ctx.svc.instructors.add(name.value or "", phone.value or "", float(rate.value or 0),
+                                        pay_cycle=pay_cycle.value)
                 d.close()
                 ok("تمت إضافة المدرب")
                 on_saved()
             ui.button("حفظ", on_click=save).props("unelevated no-caps")
+    d.open()
+
+
+def _edit_instructor_dialog(ctx: AppContext, instructor_id: int, on_saved=None) -> None:
+    svc = ctx.svc
+    ins = svc.repo.get(Sheet.INSTRUCTORS, instructor_id=instructor_id)
+    if not ins:
+        ui.notify("المدرب غير موجود", type="warning", position="top")
+        return
+    groups = svc.instructors.groups_for_instructor(instructor_id)
+
+    with ui.dialog() as d, ui.card().classes("p-5 gap-3").style("width:640px;max-width:96vw"):
+        with ui.row().classes("items-center justify-between w-full"):
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("tune", color="primary", size="26px")
+                ui.label(f"تعديل نظام صرف وبيانات المدرب — {ins.name}").classes("text-lg font-bold")
+            ui.badge(f"ID #{ins.instructor_id}", color="primary")
+
+        with ui.column().classes("w-full gap-3 max-h-[75vh] overflow-y-auto pr-1"):
+            # 1. البيانات الأساسية
+            with ui.column().classes("w-full gap-2 p-3 rounded-xl border").style("background:#F8FAFC"):
+                ui.label("البيانات الأساسية للمدرب").classes("text-xs font-bold text-primary")
+                with ui.row().classes("w-full gap-3 no-wrap"):
+                    name_in = ui.input("اسم المدرب *", value=ins.name).props("outlined dense").classes("flex-1")
+                    phone_in = ui.input("الموبايل", value=ins.phone or "").props("outlined dense").classes("flex-1")
+                with ui.row().classes("w-full items-center justify-between pt-1"):
+                    ui.label("حالة المدرب:").classes("text-xs font-semibold")
+                    status_toggle = ui.toggle({"active": "نشط", "inactive": "موقوف / غير نشط"},
+                                              value=ins.status).props("dense no-caps unelevated toggle-color=primary")
+
+            # 2. نظام وسعر الصرف الأساسي
+            with ui.column().classes("w-full gap-2 p-3 rounded-xl border").style("background:#F8FAFC"):
+                ui.label("نظام وسعر الصرف الأساسي").classes("text-xs font-bold text-primary")
+                with ui.row().classes("w-full gap-3 items-center no-wrap"):
+                    rate_in = C.num_input("سعر الساعة الأساسي *", ins.hourly_rate, "50%", "ج.م / ساعة", min_=1)
+                    eff_date = DateField("تاريخ سريان السعر", today(), width="50%")
+                ui.label("ملاحظة: تعديل سعر الساعة يسري على الحصص المنفذة من تاريخ السريان المحدد.").classes("text-[11px] muted")
+
+                with ui.row().classes("w-full items-center justify-between pt-1"):
+                    with ui.column().classes("gap-0"):
+                        ui.label("نظام صرف المستحقات الافتراضي:").classes("text-xs font-bold")
+                        ui.label("شهري أو كل 4 حصص منفذة").classes("text-[11px] muted")
+                    cur_cycle = getattr(ins, "pay_cycle", "monthly") or "monthly"
+                    cycle_toggle = ui.toggle(
+                        {"monthly": "شهري", "every_4_lessons": "كل 4 حصص"},
+                        value=cur_cycle,
+                    ).props("dense no-caps unelevated toggle-color=primary")
+
+            # 3. أنظمة صرف المجموعات المسندة
+            with ui.column().classes("w-full gap-2 p-3 rounded-xl border").style("background:#F8FAFC"):
+                with ui.row().classes("w-full items-center justify-between"):
+                    ui.label(f"أنظمة صرف المجموعات المسندة للمدرب ({len(groups)} مجموعة)").classes("text-xs font-bold text-primary")
+                    if groups:
+                        apply_all_btn = ui.button("تعميم الأساسي على كل المجموعات", icon="sync") \
+                            .props("outline dense no-caps color=secondary size=xs")
+
+                group_inputs: dict[int, dict[str, Any]] = {}
+                if not groups:
+                    ui.label("لا توجد مجموعات مسندة لهذا المدرب حالياً. عند إسناد أي مجموعة له، ستتبع تلقائياً النظام والسعر الأساسي المحدد أعلاه.").classes("text-xs muted p-2")
+                else:
+                    ui.label("يمكنك تخصيص سعر ساعة ونظام صرف خاص بكل مجموعة (اترك سعر الساعة فارغاً لاتباع السعر الأساسي للمدرب):").classes("text-[11px] muted")
+                    for g in groups:
+                        gid = g["group_id"]
+                        with ui.column().classes("w-full gap-1 p-2 rounded-lg bg-white border mb-1"):
+                            with ui.row().classes("w-full items-center justify-between"):
+                                ui.label(f"{g['label']} {('— ' + g['schedule']) if g['schedule'] else ''}").classes("font-bold text-xs")
+                                ui.label(f"الحصص المنفذة: {g['held_sessions_count']}").classes("text-[11px] muted")
+                            with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                                g_rate = C.num_input(
+                                    "سعر ساعة المجموعة",
+                                    g["custom_rate"] if g.get("has_custom_rate") else None,
+                                    "48%",
+                                    "ج.م / س (فارغ = أساسي)",
+                                    min_=0,
+                                )
+                                g_cycle = ui.toggle(
+                                    {"monthly": "شهري", "every_4_lessons": "كل 4 حصص"},
+                                    value=g["pay_cycle"],
+                                ).props("dense no-caps unelevated toggle-color=primary")
+                                group_inputs[gid] = {"rate": g_rate, "cycle": g_cycle}
+
+                    if groups:
+                        def _apply_all() -> None:
+                            r_val = float(rate_in.value or 0)
+                            for gid, inp in group_inputs.items():
+                                inp["rate"].set_value(r_val)
+                                inp["cycle"].set_value(cycle_toggle.value)
+                            ui.notify("تم تعميم النظام الأساسي على جميع حقول المجموعات (اضغط حفظ لتأكيد التغييرات)", type="info", position="top")
+                        apply_all_btn.on_click(_apply_all)
+
+        with ui.row().classes("justify-end gap-2 w-full pt-2"):
+            ui.button("إلغاء", on_click=d.close).props("flat no-caps")
+
+            @guarded
+            def do_save() -> None:
+                new_rate = float(rate_in.value) if rate_in.value is not None else ins.hourly_rate
+                eff = eff_date.get()
+                g_cfg = {}
+                for gid, inp in group_inputs.items():
+                    val = inp["rate"].value
+                    r_f = float(val) if val is not None and str(val).strip() != "" else None
+                    g_cfg[gid] = {"rate": r_f, "pay_cycle": inp["cycle"].value}
+                svc.instructors.update_payment_system(
+                    instructor_id,
+                    name=name_in.value or ins.name,
+                    phone=phone_in.value or "",
+                    status=status_toggle.value,
+                    hourly_rate=new_rate,
+                    pay_cycle=cycle_toggle.value,
+                    effective_from=eff,
+                    group_settings=g_cfg,
+                )
+                d.close()
+                ok("تم حفظ وتحديث نظام صرف وبيانات المدرب بنجاح")
+                if on_saved:
+                    on_saved()
+
+            ui.button("حفظ التغييرات", icon="check", on_click=do_save).props("unelevated no-caps color=primary")
+
     d.open()
 
 
@@ -590,6 +723,9 @@ def _details(ctx: AppContext, instructor_id: int, period: tuple[date, date], on_
             ui.button("طباعة مخصصة...", icon="tune",
                       on_click=lambda: _custom_print_dialog(ctx, instructor_id, None, period)) \
                 .props("outline no-caps color=secondary")
+            ui.button("تعديل نظام الصرف والبيانات", icon="tune",
+                      on_click=lambda: (panel.close(), _edit_instructor_dialog(ctx, instructor_id, on_changed))) \
+                .props("unelevated no-caps color=primary")
             ui.button("تعديل السعر", icon="edit", on_click=lambda: (panel.close(), _rate_dialog(ctx, row, on_changed))) \
                 .props("flat no-caps")
             ui.button("نظام صرف المجموعات", icon="tune",

@@ -436,7 +436,7 @@ async def test_student_profile_dialogs(user: User, app):
     press(user, "حفظ")
     await asyncio.sleep(0.4)                                                 # simulated page reload settles
     assert app.svc.students.latest_assessment(ids["sid"]) is not None
-    # certificate PDF, previous certificates tab, QR ID card PDF, and WhatsApp templates dialog
+    # certificate PDF, previous certificates tab, and WhatsApp templates dialog
     await user.open(f"/students/{ids['sid']}")
     await user.should_see("الشهادات السابقة")
     press(user, "شهادة إتمام PDF")
@@ -445,9 +445,6 @@ async def test_student_profile_dialogs(user: User, app):
     await user.should_see("تم إصدار وحفظ شهادة إتمام المستوى PDF")
     certs = app.svc.students.list_certificates(ids["sid"])
     assert len(certs) == 1 and certs[0]["serial"].startswith("CERT-")
-    await user.open(f"/students/{ids['sid']}")
-    press(user, "بطاقة العضوية QR")
-    await user.should_see("تم تصدير بطاقة عضوية الطالب بـ QR Code")
     await user.open(f"/students/{ids['sid']}")
     press(user, "قوالب واتساب")
     await user.should_see("قوالب رسائل واتساب جاهزة")
@@ -512,6 +509,26 @@ async def test_instructor_drawer_add_and_rate(user: User, app):
     assert any(i.name == "سارة علي" for i in app.repo.read(Sheet.INSTRUCTORS))
     press(user, "تصدير كشوف الجميع PDF")
     assert len(list(config.INSTRUCTORS_DIR.glob("instructor_*.pdf"))) >= 1
+
+
+async def test_instructor_payment_system_edit_ui(user: User, app):
+    ids = populate(app)
+    app.auth.login("owner", OWNER_PW)
+    await user.open("/instructors")
+    table = user.find(kind=ui.table).elements.pop()
+    fire(table, "edit", table.rows[0])
+    await user.should_see("تعديل نظام صرف وبيانات المدرب")
+    await user.should_see("سعر الساعة الأساسي *")
+    field(user, ui.number, "سعر الساعة الأساسي *").set_value(175)
+    press(user, "حفظ التغييرات")
+    assert app.repo.get(Sheet.INSTRUCTORS, instructor_id=ids["iid"]).hourly_rate == 175
+
+    # Test open from side panel details
+    fire(table, "details", table.rows[0])
+    await user.should_see("تعديل نظام الصرف والبيانات")
+    press(user, "تعديل نظام الصرف والبيانات")
+    await user.should_see("تعديل نظام صرف وبيانات المدرب")
+    press(user, "إلغاء")
 
 
 async def test_journal_dialogs(user: User, app):

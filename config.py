@@ -23,6 +23,7 @@ WORKBOOK_PATH = DATA_DIR / "academy.xlsx"
 BACKUP_DIR = DATA_DIR / "backups"
 EXPORT_DIR = DATA_DIR / "exports"
 RECEIPTS_DIR = EXPORT_DIR / "receipts"
+PAYMENT_SCREENSHOTS_DIR = DATA_DIR / "payment_screenshots"
 INSTRUCTORS_DIR = EXPORT_DIR / "instructors"
 EMPLOYEES_DIR = EXPORT_DIR / "employees"
 LOG_DIR = DATA_DIR / "logs"
@@ -31,7 +32,7 @@ NICEGUI_STORAGE_DIR = DATA_DIR / ".nicegui"
 ASSETS_DIR = RESOURCE_DIR / "assets"
 FONT_UI_FILE = ASSETS_DIR / "fonts" / "Cairo-Variable.ttf"   # UI (variable font)
 LOGO_FILE = ASSETS_DIR / "logo.png"
-CERTIFICATE_BG = RESOURCE_DIR / "certificate.jpg"
+CERTIFICATE_BG = ASSETS_DIR / "certificate.jpg"
 ICON_FILE = ASSETS_DIR / "logo.ico"
 
 # --- Backups ---------------------------------------------------------------

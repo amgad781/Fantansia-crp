@@ -289,6 +289,7 @@ class Receipt(Row):
     settled_at: OptDate = None
     settled_by: Optional[str] = None
     bank_ref: Optional[str] = None
+    payment_screenshot: Optional[str] = None   # relative path to uploaded image
 
     @model_validator(mode="after")
     def _default_settlement(self) -> "Receipt":
@@ -338,6 +339,7 @@ class Instructor(Row):
     name: str = Field(min_length=2)
     phone: Phone = None
     hourly_rate: Money = Field(default=0, ge=0)
+    pay_cycle: PayCycle = PayCycle.MONTHLY
     status: EntityStatus = EntityStatus.ACTIVE
 
 

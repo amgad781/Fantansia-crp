@@ -120,7 +120,7 @@ class AttendanceService:
 
     def quick_check_in(self, code_or_id: str | int, group_id: Optional[int] = None,
                        on_date: Optional[date] = None) -> dict[str, Any]:
-        """Mark student present by Student ID or QR payload ('FANTASIA-SID:123') and record check-in time."""
+        """Mark student present by Student ID and record check-in time."""
         import re
         from services.common import today as _today
         raw = str(code_or_id or "").strip()

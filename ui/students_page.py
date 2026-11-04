@@ -283,12 +283,6 @@ def body_profile(ctx: AppContext, sid: int) -> None:
                                                                           ui.navigate.to("/receipts"))) \
                     .props("unelevated no-caps")
 
-                @guarded
-                def export_id_card() -> None:
-                    path = ex.export_student_id_card(ctx, sid)
-                    C.pdf_dialog(path, "تم تصدير بطاقة عضوية الطالب بـ QR Code")
-
-                ui.button("بطاقة العضوية QR", icon="badge", on_click=export_id_card).props("outline no-caps color=secondary")
                 ui.button("شهادة إتمام PDF", icon="workspace_premium",
                           on_click=lambda: _certificate_dialog(ctx, st, live)).props("outline no-caps color=primary")
                 ui.button("قوالب واتساب", icon="mark_chat_read",

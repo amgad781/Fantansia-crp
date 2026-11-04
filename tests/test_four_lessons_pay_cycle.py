@@ -106,3 +106,79 @@ def test_monthly_group_does_not_trigger_milestone(svc):
 
     milestones = svc.instructors.pending_4_lesson_milestones(iid)
     assert len(milestones) == 0
+
+
+def test_instructor_payment_system_add_and_update(svc):
+    # 1. Add instructor with every_4_lessons pay cycle
+    iid = svc.instructors.add("د. كريم رجب", "01233445566", 120, pay_cycle="every_4_lessons")
+    ins = svc.repo.get(Sheet.INSTRUCTORS, instructor_id=iid)
+    assert ins.hourly_rate == 120
+    assert ins.pay_cycle == "every_4_lessons"
+
+    # Groups inherit instructor pay_cycle by default
+    gid1 = svc.groups.add("تطوير ألعاب", "برمجة", "مبتدئ", iid, "السبت 3 م", "onsite")
+    gid2 = svc.groups.add("أردوينو", "روبوتيكس", "متوسط", iid, "الثلاثاء 4 م", "onsite")
+    g1 = svc.repo.get(Sheet.GROUPS, group_id=gid1)
+    g2 = svc.repo.get(Sheet.GROUPS, group_id=gid2)
+    assert g1.pay_cycle == "every_4_lessons"
+    assert g2.pay_cycle == "every_4_lessons"
+
+    # 2. Update instructor payment system:
+    # - New base rate 150
+    # - Switch default pay_cycle to monthly
+    # - Update name and phone
+    # - Configure group 1 with custom rate 180 and group 2 with pay_cycle monthly
+    svc.instructors.update_payment_system(
+        iid,
+        name="د. كريم رجب الدين",
+        phone="01299990000",
+        status="active",
+        hourly_rate=150,
+        pay_cycle="monthly",
+        group_settings={
+            gid1: {"rate": 180, "pay_cycle": "every_4_lessons"},
+            gid2: {"rate": None, "pay_cycle": "monthly"},
+        },
+    )
+
+    ins_updated = svc.repo.get(Sheet.INSTRUCTORS, instructor_id=iid)
+    assert ins_updated.name == "د. كريم رجب الدين"
+    assert ins_updated.phone == "01299990000"
+    assert ins_updated.hourly_rate == 150
+    assert ins_updated.pay_cycle == "monthly"
+
+    g1_up = svc.repo.get(Sheet.GROUPS, group_id=gid1)
+    assert g1_up.instructor_hourly_rate == 180
+    assert g1_up.pay_cycle == "every_4_lessons"
+
+    g2_up = svc.repo.get(Sheet.GROUPS, group_id=gid2)
+    assert g2_up.instructor_hourly_rate is None  # follows base
+    assert g2_up.pay_cycle == "monthly"
+
+    # 3. Apply base to all groups
+    svc.instructors.update_payment_system(
+        iid,
+        hourly_rate=200,
+        pay_cycle="monthly",
+        apply_to_all_groups=True,
+    )
+    assert svc.repo.get(Sheet.GROUPS, group_id=gid1).instructor_hourly_rate == 200
+    assert svc.repo.get(Sheet.GROUPS, group_id=gid1).pay_cycle == "monthly"
+    assert svc.repo.get(Sheet.GROUPS, group_id=gid2).instructor_hourly_rate == 200
+    assert svc.repo.get(Sheet.GROUPS, group_id=gid2).pay_cycle == "monthly"
+
+    # 4. Summary validation
+    sum_row = svc.instructors.summary(TODAY.replace(day=1), TODAY)[0]
+    assert sum_row["pay_cycle"] == "monthly"
+    assert sum_row["pay_cycle_label"] == "شهري"
+
+    # 5. Validation error tests
+    with pytest.raises(Exception):
+        svc.instructors.update_payment_system(iid, hourly_rate=-50)
+    with pytest.raises(Exception):
+        svc.instructors.update_payment_system(iid, pay_cycle="invalid_cycle")
+    with pytest.raises(Exception):
+        svc.instructors.update_payment_system(iid, name=" ")
+    with pytest.raises(Exception):
+        svc.instructors.update_payment_system(99999, hourly_rate=100)
+

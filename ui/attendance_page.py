@@ -87,7 +87,7 @@ def body(ctx: AppContext) -> None:
 
     # ------------------------------------------------------------------ header
     with ui.row().classes("w-full items-center justify-between"):
-        C.section_title("الحضور والغياب", "اضغط على خانة الطالب لتغيير الحالة أو سجل الحضور فورًا برقم الطالب / QR")
+        C.section_title("الحضور والغياب", "اضغط على خانة الطالب لتغيير الحالة")
         ui.button("حصة جديدة", icon="add", on_click=lambda: _session_dialog(ctx, sel, grid_view.refresh)) \
             .props("unelevated no-caps")
     with card():
@@ -97,24 +97,6 @@ def body(ctx: AppContext) -> None:
             ui.select(C.month_options(12, 3), value=sel["month"], label="الشهر",
                       on_change=lambda e: grid_view.refresh()).props("outlined dense").style("width:180px") \
                 .bind_value(sel, "month")
-
-            qr_in = ui.input("تسجيل حضور سريع (رقم الطالب أو QR)").props("outlined dense").style("width:260px")
-
-            @guarded
-            def do_quick_checkin() -> None:
-                val = (qr_in.value or "").strip()
-                res = svc.attendance.quick_check_in(val, group_id=sel.get("group"))
-                qr_in.set_value("")
-                if sel.get("group") != res["group_id"]:
-                    sel["group"] = res["group_id"]
-                    grp_sel.set_value(res["group_id"])
-                sel["month"] = f"{res['date']:%Y-%m}"
-                grid_view.refresh()
-                ok(f"تم تسجيل حضور الطالب «{res['student_name']}» ({res['check_in']}) — متبقي {res['remaining_lessons']} حصص")
-
-            qr_in.on("keydown.enter", do_quick_checkin)
-            ui.button("تسجيل حضور فوري", icon="qr_code_scanner", on_click=do_quick_checkin) \
-                .props("outline no-caps dense color=positive")
 
             ui.space()
             for st in STATUS_CYCLE:

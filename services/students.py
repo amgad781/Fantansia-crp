@@ -711,10 +711,13 @@ class GroupService:
             raise ServiceError("اختر البرنامج.")
         if instructor_hourly_rate is not None and instructor_hourly_rate < 0:
             raise ServiceError("سعر ساعة المدرب لا يمكن أن يكون سالبًا.")
-        if instructor_hourly_rate is None and instructor_id:
+        if instructor_id:
             ins = self.repo.get(Sheet.INSTRUCTORS, instructor_id=instructor_id)
-            if ins and ins.hourly_rate:
-                instructor_hourly_rate = ins.hourly_rate
+            if ins:
+                if instructor_hourly_rate is None and ins.hourly_rate:
+                    instructor_hourly_rate = ins.hourly_rate
+                if (not pay_cycle or pay_cycle == "monthly") and getattr(ins, "pay_cycle", None):
+                    pay_cycle = ins.pay_cycle
         clean_cc = cost_center.strip()
         with self.repo.transaction():
             gid = self.repo.next_id(Sheet.GROUPS)

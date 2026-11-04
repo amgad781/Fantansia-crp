@@ -31,7 +31,8 @@ class ReceiptService:
     def create(self, *, student_id: int, amount: float, method: str = "cash",
                enrollment_id: Optional[int] = None, cost_center: Optional[str] = None,
                description: Optional[str] = None, on_date: Optional[date] = None,
-               settlement_status: Optional[str] = None, bank_ref: Optional[str] = None) -> Receipt:
+               settlement_status: Optional[str] = None, bank_ref: Optional[str] = None,
+               payment_screenshot: Optional[str] = None) -> Receipt:
         d = on_date or today()
         try:
             validate_entry_date(d)
@@ -58,7 +59,8 @@ class ReceiptService:
                 serial=self.next_serial(), date=d, student_id=student_id, enrollment_id=enrollment_id,
                 amount=amount, method=method, cost_center=cost_center, description=description,
                 status="active", user=self.svc.user(), settlement_status=settlement_status,
-                settled_at=settled_at, settled_by=settled_by, bank_ref=bank_ref))
+                settled_at=settled_at, settled_by=settled_by, bank_ref=bank_ref,
+                payment_screenshot=payment_screenshot))
             if enrollment_id:
                 self._sync_lessons(enrollment_id, before, Ledger(self.repo).paid_monthly_count(enrollment_id))
         return rec
@@ -144,7 +146,8 @@ class ReceiptService:
                             settlement_label=config.SETTLEMENT_STATUS_AR.get(s_stat, s_stat),
                             settled_at=str(r.settled_at) if getattr(r, "settled_at", None) else "",
                             settled_by=getattr(r, "settled_by", None) or "",
-                            bank_ref=ref))
+                            bank_ref=ref,
+                            payment_screenshot=getattr(r, "payment_screenshot", None) or ""))
         out.sort(key=lambda x: -x["serial"])
         return out
 
