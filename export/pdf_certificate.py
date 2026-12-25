@@ -11,7 +11,7 @@ from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas as rl_canvas
 
 import config
-from export.pdf_common import BOLD, LINE, MUTED, NAVY, RED, RED_LIGHT, REG, TEXT, draw_c, draw_l, draw_r, register_fonts
+from export.pdf_common import BOLD, LINE, MUTED, NAVY, RED, RED_LIGHT, REG, TEXT, draw_c, draw_image_safe, draw_l, draw_r, register_fonts
 
 
 def build_certificate_pdf(out_path: Path, data: dict[str, Any]) -> Path:
@@ -53,8 +53,7 @@ def build_certificate_pdf(out_path: Path, data: dict[str, Any]) -> Path:
     # Draw the new Fantasia certificate.jpg as a full-page background.
     if config.CERTIFICATE_BG.exists():
         try:
-            c.drawImage(str(config.CERTIFICATE_BG), 0, 0, W, H,
-                        preserveAspectRatio=False, mask="auto")
+            draw_image_safe(c, config.CERTIFICATE_BG, 0, 0, W, H, preserve_aspect_ratio=False)
         except Exception:
             pass  # silently skip if image is corrupt / unreadable
 
@@ -75,15 +74,15 @@ def build_certificate_pdf(out_path: Path, data: dict[str, Any]) -> Path:
         draw_c(c, content_cx, H * 0.46, name_en.upper(), BOLD, 14, NAVY)
 
     # ------------------------------------------------------------------ program / level / grade
-    program     = data.get("program")     or "البرمجة والروبوتيكس"
+    program     = data.get("program")     or ""
     level       = data.get("level")       or "مبتدئ"
     grade_label = data.get("grade_label") or "امتياز"
     issue_date  = str(data.get("issue_date") or date.today())
 
-    # "Successfully Passed — <program>" line
+    # "Successfully Passed — <program>" line — same BOLD Cairo font as student name
     draw_c(c, content_cx, H * 0.39,
            f"Successfully Passed  —  {program}",
-           BOLD, 12, TEXT)
+           BOLD, 20, NAVY)
 
     # Level + grade
     draw_c(c, content_cx, H * 0.33,

@@ -12,7 +12,7 @@ from reportlab.pdfgen import canvas as rl_canvas
 import config
 from export.pdf_common import (
     BOLD, LINE, MUTED, NAVY, RED, REG, TEXT, ZEBRA,
-    ar, draw_r, footer as P_footer, register_fonts,
+    ar, draw_image_safe, draw_r, footer as P_footer, register_fonts,
 )
 
 # ---------------------------------------------------------------------------
@@ -70,12 +70,8 @@ def build_evaluation_pdf(path: Path, data: dict[str, Any]) -> Path:
     # Logo (left side of A4)
     if config.LOGO_FILE.exists():
         try:
-            c.drawImage(
-                str(config.LOGO_FILE),
-                _MARGIN, top - 18 * mm,
-                18 * mm, 18 * mm,
-                preserveAspectRatio=True, mask="auto",
-            )
+            draw_image_safe(c, config.LOGO_FILE, _MARGIN, top - 18 * mm, 18 * mm, 18 * mm,
+                            preserve_aspect_ratio=True)
         except Exception:
             pass
 

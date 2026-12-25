@@ -85,6 +85,20 @@ def test_receipt_numbering_lessons_and_fifo(world):
     assert [r for r in svc.repo.read(Sheet.RECEIPTS) if r.serial == 221][0].status == "reversed"
 
 
+def test_update_monthly_fee_recalculates_remaining_balance(world):
+    svc, _, _, sid, eid = world
+    svc.receipts.create(student_id=sid, enrollment_id=eid, amount=1000)
+
+    updated_months = svc.students.update_monthly_fee(eid, 1800)
+    summary = svc.ledger().summary(eid)
+
+    assert updated_months == 2
+    assert summary.due == 3600
+    assert summary.paid == 1000
+    assert summary.remaining_fees == 2600
+    assert summary.lines[0].paid == 1000 and summary.lines[0].remaining == 800
+
+
 def test_receipt_validation(world):
     svc, iid, gid, sid, eid = world
     for bad in (0, -5, None):

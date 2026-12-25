@@ -30,7 +30,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
-import pandas as pd
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -167,7 +166,8 @@ def _sql_col_type(col: str) -> str:
         return "INTEGER"
     if col in ("amount_due", "amount", "hours", "rate_applied", "hourly_rate",
                "instructor_hourly_rate", "total_hours", "gross", "previous_paid",
-               "net", "base_salary", "bonuses", "deductions"):
+               "net", "base_salary", "bonuses", "deductions", "card_fee_percent",
+               "bank_received_amount"):
         return "REAL"
     return "TEXT"
 
@@ -349,6 +349,8 @@ class ExcelRepository:
             conn = sqlite3.connect(self.path, timeout=10.0)
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA synchronous = NORMAL")
+            conn.execute("PRAGMA cache_size = -2000")  # limit cache to ~2MB RAM
+            conn.execute("PRAGMA temp_store = FILE")   # keep temp storage on disk to conserve RAM
             return conn
         except sqlite3.DatabaseError as e:
             raise ExcelCorruptError(str(e)) from e
@@ -591,6 +593,8 @@ class ExcelRepository:
         return out
 
     def dataframe(self, sheet: Sheet | str) -> pd.DataFrame:
+        import pandas as pd
+
         sh = Sheet(sheet)
         return pd.DataFrame([r.model_dump() for r in self.read(sh)], columns=sheet_columns(sh))
 

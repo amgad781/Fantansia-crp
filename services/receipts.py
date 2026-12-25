@@ -32,7 +32,8 @@ class ReceiptService:
                enrollment_id: Optional[int] = None, cost_center: Optional[str] = None,
                description: Optional[str] = None, on_date: Optional[date] = None,
                settlement_status: Optional[str] = None, bank_ref: Optional[str] = None,
-               payment_screenshot: Optional[str] = None) -> Receipt:
+               payment_screenshot: Optional[str] = None,
+               received_from: Optional[str] = None) -> Receipt:
         d = on_date or today()
         try:
             validate_entry_date(d)
@@ -60,13 +61,14 @@ class ReceiptService:
                 amount=amount, method=method, cost_center=cost_center, description=description,
                 status="active", user=self.svc.user(), settlement_status=settlement_status,
                 settled_at=settled_at, settled_by=settled_by, bank_ref=bank_ref,
-                payment_screenshot=payment_screenshot))
+                payment_screenshot=payment_screenshot, received_from=(received_from or "").strip() or None))
             if enrollment_id:
                 self._sync_lessons(enrollment_id, before, Ledger(self.repo).paid_monthly_count(enrollment_id))
         return rec
 
     def set_settlement(self, serial: int, settled: bool | str, bank_ref: Optional[str] = None,
-                       settled_date: Optional[date] = None, settled_at: Optional[date] = None) -> Receipt:
+                       settled_date: Optional[date] = None, settled_at: Optional[date] = None,
+                       bank_received_amount: Optional[float] = None) -> Receipt:
         """Mark a Visa/non-cash transaction as settled in the academy bank account (or back to pending)."""
         r = self.repo.get(Sheet.RECEIPTS, serial=serial)
         if not r:
@@ -75,11 +77,20 @@ class ReceiptService:
             raise ServiceError("لا يمكن تسوية إيصال ملغي.")
         is_settled = (settled == "settled") if isinstance(settled, str) else bool(settled)
         new_status = "settled" if is_settled else "pending"
+        if is_settled:
+            if bank_received_amount is None:
+                raise ServiceError("أدخل المبلغ الذي وصل فعليًا إلى حساب الأكاديمية.")
+            if bank_received_amount <= 0 or bank_received_amount > r.amount:
+                raise ServiceError("المبلغ المستلم يجب أن يكون أكبر من صفر وألا يتجاوز إجمالي الإيصال.")
+            bank_received_amount = round(float(bank_received_amount), 2)
+        else:
+            bank_received_amount = None
         dt = settled_at or settled_date or today()
         changes: dict[str, Any] = {
             "settlement_status": new_status,
             "settled_at": dt if is_settled else None,
             "settled_by": self.svc.user() if is_settled else None,
+            "bank_received_amount": bank_received_amount,
         }
         if bank_ref is not None:
             changes["bank_ref"] = bank_ref.strip() or None
@@ -134,10 +145,14 @@ class ReceiptService:
                 continue
             name = names.get(r.student_id, "—")
             ref = getattr(r, "bank_ref", None) or ""
+            stored_received = getattr(r, "bank_received_amount", None)
+            net_amount = round(float(stored_received), 2) if stored_received is not None else None
+            fee_amount = round(float(r.amount) - net_amount, 2) if net_amount is not None else None
             if q and q not in normalize_ar(f"{r.serial} {name} {r.description or ''} {r.cost_center or ''} {ref}"):
                 continue
             out.append(dict(serial=r.serial, date=str(r.date), student=name, student_id=r.student_id,
-                            amount=r.amount, method_key=r.method, method_code=r.method,
+                            amount=r.amount, bank_received_amount=net_amount, card_fee=fee_amount,
+                            net_amount=net_amount, method_key=r.method, method_code=r.method,
                             method=config.PAYMENT_METHODS_AR.get(r.method, r.method),
                             cost_center=r.cost_center or "", program=r.cost_center or "—",
                             description=r.description or "",
@@ -158,21 +173,29 @@ class ReceiptService:
                              method=method if method not in ("all_non_cash", "non_cash", "") else "", status="active")
         if method in ("all_non_cash", "non_cash"):
             all_rows = [r for r in all_rows if r["method_key"] != "cash"]
-        pending_total = round(sum(r["amount"] for r in all_rows if r["settlement_status"] == "pending"), 2)
-        settled_total = round(sum(r["amount"] for r in all_rows if r["settlement_status"] == "settled"), 2)
+        pending_rows = [r for r in all_rows if r["settlement_status"] == "pending"]
+        settled_rows = [r for r in all_rows if r["settlement_status"] == "settled"]
+        pending_total = round(sum(r["amount"] for r in pending_rows), 2)
+        settled_total = round(sum(r["net_amount"] or 0 for r in settled_rows), 2)
+        total_fees = round(sum(r["card_fee"] or 0 for r in settled_rows), 2)
+        settled_unknown_count = sum(1 for r in settled_rows if r["net_amount"] is None)
         pending_count = sum(1 for r in all_rows if r["settlement_status"] == "pending")
         settled_count = sum(1 for r in all_rows if r["settlement_status"] == "settled")
-        tot = round(pending_total + settled_total, 2)
+        gross_total = round(sum(r["amount"] for r in all_rows), 2)
+        net_total = settled_total
         return dict(
             rows=all_rows,
             pending_total=pending_total,
             settled_total=settled_total,
-            total=tot,
+            total=gross_total,
             pending_amount=pending_total,
             settled_amount=settled_total,
-            total_amount=tot,
+            total_amount=gross_total,
+            fee_amount=total_fees,
+            net_amount=net_total,
             pending_count=pending_count,
             settled_count=settled_count,
+            settled_unknown_count=settled_unknown_count,
         )
 
     def pdf_data(self, serial: int) -> dict[str, Any]:
@@ -183,4 +206,7 @@ class ReceiptService:
         return dict(serial=r.serial, date=r.date, student_name=st.name_ar if st else "—",
                     amount=r.amount, method=config.PAYMENT_METHODS_AR.get(r.method, r.method),
                     cost_center=r.cost_center or "", description=r.description or "",
-                    remaining=self.remaining_after(serial), status=r.status, user=r.user)
+                    remaining=self.remaining_after(serial), status=r.status, user=r.user,
+                    # "استلمنا من السيد/ة" on the PDF: configurable name (e.g. a parent),
+                    # falls back to the student name when not provided.
+                    received_from=r.received_from or (st.name_ar if st else "—"))

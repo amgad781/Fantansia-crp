@@ -99,7 +99,27 @@ def build_instructor_pdf(path: Path, st: dict[str, Any], user: str = "") -> Path
                             ("BACKGROUND", (0, last_idx), (-1, last_idx), P.RED_LIGHT),
                             ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
     tt.hAlign = "RIGHT"
-    story += [tt, Spacer(1, 8 * mm), P.MethodChecks(W, st.get("methods", [])), Spacer(1, 12 * mm),
+    story += [tt]
+
+    ms = st.get("monthly_summary")
+    if ms:
+        m_rows = [["المجموعة", "سعر الساعة", "ساعات الحصة", "حصص الشهر", "المستحق الشهري"]]
+        for g in ms.get("per_group", []):
+            m_rows.append([
+                g["label"],
+                money(g["rate"]),
+                f"{g['hours_per_lesson']:g}",
+                str(g["lessons_per_month"]),
+                money(g["expected"]),
+            ])
+        m_rows.append(["الإجمالي الشهري المتوقع", "", "", "", f"{money(ms['expected'])} ج.م"])
+        m_rows.append(["المدفوع حتى الآن", "", "", "", f"{money(ms['paid'])} ج.م"])
+        m_rows.append(["المتبقي الشهري", "", "", "", f"{money(ms['remaining'])} ج.م"])
+        m_widths = [W - 22 * mm - 22 * mm - 22 * mm - 32 * mm, 22 * mm, 22 * mm, 22 * mm, 32 * mm]
+        mt = P.rtl_table(m_rows, m_widths, font_size=8.5)
+        story += [Spacer(1, 6 * mm), mt]
+
+    story += [Spacer(1, 8 * mm), P.MethodChecks(W, st.get("methods", [])), Spacer(1, 12 * mm),
               P.SignatureLines(W, ["توقيع المدرب", "توقيع مدير المركز"])]
     P.build_doc(path, f"{title_text} - {st['name']}", f"{title_text} — حساب الساعات", story, user)
     return path

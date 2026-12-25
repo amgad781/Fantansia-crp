@@ -6,8 +6,6 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Optional
 
-import pandas as pd
-
 import config
 from core.schemas import Sheet
 from services.common import (month_bounds, month_key, month_label, months_between, shift_month, today)
@@ -177,6 +175,11 @@ class ReportService:
             r for r in period_receipts
             if r.method == "visa" and (getattr(r, "settlement_status", None) or "pending") == "settled"
         ]
+        recorded_settlements = [r for r in settled_visa_recs if r.bank_received_amount is not None]
+        visa_received = round(sum(float(r.bank_received_amount) for r in recorded_settlements), 2)
+        visa_gateway_difference = round(sum(
+            float(r.amount) - float(r.bank_received_amount) for r in recorded_settlements
+        ), 2)
         held_sessions = [
             s for s in led.sessions.values()
             if s.status == "held" and first <= s.date <= last
@@ -220,7 +223,10 @@ class ReportService:
                 collection_rate=collection_rate,
                 pending_visa=round(sum(r.amount for r in pending_visa_recs), 2),
                 pending_visa_count=len(pending_visa_recs),
-                settled_visa=round(sum(r.amount for r in settled_visa_recs), 2),
+                settled_visa=visa_received,
+                settled_visa_gross=round(sum(r.amount for r in settled_visa_recs), 2),
+                visa_gateway_difference=visa_gateway_difference,
+                settled_visa_unrecorded_count=len(settled_visa_recs) - len(recorded_settlements),
                 overdue_total=round(sum(o["amount"] for o in overdue), 2),
                 overdue_count=len(overdue),
             ),
@@ -326,6 +332,8 @@ class ReportService:
 
     # ------------------------------------------------------------------- export
     def export_excel(self, path: Path, m_from: date | str, m_to: date | str, program: str = "") -> Path:
+        import pandas as pd
+
         led = Ledger(self.repo)
         first, last = self._bounds(m_from, m_to)
         names = {s.student_id: s.name_ar for s in led.students.values()}

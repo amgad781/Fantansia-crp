@@ -64,7 +64,9 @@ def _login_form(ctx: AppContext, fail) -> None:
             password.set_value("")
             fail(e)
             return
-        ui.navigate.to(home_route(user.role))
+        ui.notify(f"مرحباً {user.username}", type="positive", position="top", timeout=3000)
+        target = home_route(user.role, ctx.session)
+        ui.navigate.to(target)
 
     password.on("keydown.enter", submit)
     username.on("keydown.enter", submit)

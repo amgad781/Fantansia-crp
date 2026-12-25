@@ -105,13 +105,31 @@ def draw_l(c: rl_canvas.Canvas, x: float, y: float, text, font: str = REG, size:
     c.drawString(x, y, ar(text))
 
 
+def draw_image_safe(c: rl_canvas.Canvas, img_path, x: float, y: float, w: float, h: float,
+                    preserve_aspect_ratio: bool = True) -> None:
+    """Draw an image flattened onto RGB (no alpha/SMask) so Windows printer drivers never choke."""
+    from PIL import Image
+    from reportlab.lib.utils import ImageReader
+    with Image.open(str(img_path)) as im:
+        if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+            rgba = im.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.split()[3])
+            rgb = bg
+        elif im.mode != "RGB":
+            rgb = im.convert("RGB")
+        else:
+            rgb = im.copy()
+    c.drawImage(ImageReader(rgb), x, y, w, h, preserveAspectRatio=preserve_aspect_ratio)
+
+
 def header(c: rl_canvas.Canvas, page_w: float, page_h: float, margin: float, subtitle: str = "") -> float:
     """Academy header; returns the y just below it."""
     top = page_h - margin
     if config.LOGO_FILE.exists():
         try:
-            c.drawImage(str(config.LOGO_FILE), page_w - margin - 14 * mm, top - 14 * mm, 14 * mm, 14 * mm,
-                        preserveAspectRatio=True, mask="auto")
+            draw_image_safe(c, config.LOGO_FILE, page_w - margin - 14 * mm, top - 14 * mm, 14 * mm, 14 * mm,
+                            preserve_aspect_ratio=True)
         except Exception:
             pass
     draw_r(c, page_w - margin - 17 * mm, top - 6 * mm, config.ACADEMY_FULL_NAME_AR, BOLD, 11, RED)

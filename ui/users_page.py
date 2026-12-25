@@ -15,6 +15,10 @@ ACTION_AR = {"create": "إضافة", "update": "تعديل", "login": "دخول"
              "setup": "إعداد النظام"}
 
 
+class _PermissionCheckbox(ui.checkbox):
+    LOOPBACK = False
+
+
 def body(ctx: AppContext) -> None:
     f = {"q": "", "action": ""}
 
@@ -86,10 +90,13 @@ def body(ctx: AppContext) -> None:
         @guarded
         def del_prog(e) -> None:
             pname = e.args["name"]
-            ctx.svc.groups.delete_program(pname)
-            ctx.audit.log(Action.UPDATE, "Programs", pname, before={"program": pname}, after={"deleted": True})
-            set_rows(pt, ctx.svc.groups.program_stats())
-            ok(f"تم حذف البرنامج التعليمي «{pname}»")
+            C.confirm_dialog(
+                f"تأكيد حذف البرنامج التعليمي «{pname}»؟",
+                lambda: (ctx.svc.groups.delete_program(pname),
+                         ctx.audit.log(Action.UPDATE, "Programs", pname, before={"program": pname}, after={"deleted": True}),
+                         set_rows(pt, ctx.svc.groups.program_stats()),
+                         ok(f"تم حذف البرنامج التعليمي «{pname}»")),
+                "تأكيد الحذف", danger=True)
 
         pt.on("del_prog", del_prog)
 
@@ -177,7 +184,9 @@ def _permissions_selector(ctx: AppContext, initial_role: str, initial_perms: set
         if r in (Role.RECEPTIONIST.value, Role.ACCOUNTANT.value):
             defaults = ctx.auth.default_features_for_role(Role(r))
             for k, cb in checks.items():
-                cb.set_value(k in defaults)
+                allowed = k in defaults
+                if cb.value != allowed:
+                    cb.set_value(allowed)
 
     role = ui.toggle(role_opts, value=initial_role, on_change=on_role_change) \
         .props("no-caps unelevated toggle-color=primary")
@@ -185,7 +194,7 @@ def _permissions_selector(ctx: AppContext, initial_role: str, initial_perms: set
         ui.label("تحديد الصفحات والصلاحيات المسموحة لهذا المستخدم:").classes("text-xs font-bold muted")
         with ui.row().classes("w-full gap-x-4 gap-y-1"):
             for feat_key, feat_label in config.FEATURE_LABELS_AR.items():
-                checks[feat_key] = ui.checkbox(feat_label, value=(feat_key in init_set)).props("dense")
+                checks[feat_key] = _PermissionCheckbox(feat_label, value=(feat_key in init_set)).props("dense")
     perms_box.set_visibility(initial_role != Role.OWNER.value)
 
     def get_features() -> list[str] | None:

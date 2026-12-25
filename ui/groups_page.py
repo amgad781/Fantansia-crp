@@ -70,6 +70,12 @@ def _group_dialog(ctx: AppContext, group=None, on_saved=None) -> None:
                 {"monthly": "شهري", "every_4_lessons": "كل 4 حصص"},
                 value=getattr(group, "pay_cycle", "monthly") if group else "monthly"
             ).props("no-caps unelevated toggle-color=primary")
+        with ui.row().classes("w-full gap-3") as monthly_box:
+            hpl_in = C.num_input("ساعات الحصة", getattr(group, "hours_per_lesson", None) if group else None,
+                                 "48%", "ساعة", min_=0)
+            lpm_in = C.num_input("عدد الحصص في الشهر", getattr(group, "lessons_per_month", None) if group else None,
+                                 "48%", "حصة", min_=0)
+        monthly_box.bind_visibility_from(pay_cycle, "value", value="monthly")
         mode = ui.toggle(MODE_AR, value=group.mode if group else "onsite").props("no-caps unelevated toggle-color=primary")
         with ui.row().classes("justify-end gap-2 w-full"):
             ui.button("إلغاء", on_click=d.close).props("flat no-caps")
@@ -77,17 +83,22 @@ def _group_dialog(ctx: AppContext, group=None, on_saved=None) -> None:
             @guarded
             def save() -> None:
                 r_val = float(rate_inp.value) if rate_inp.value is not None else None
+                hpl_val = float(hpl_in.value) if (pay_cycle.value == "monthly" and hpl_in.value is not None) else None
+                lpm_val = int(lpm_in.value) if (pay_cycle.value == "monthly" and lpm_in.value is not None) else None
                 if group:
                     svc.groups.update(group.group_id, dict(
                         cost_center=prog.value, track=track.value, level=level.value,
                         instructor_id=instr.value, instructor_hourly_rate=r_val,
                         pay_cycle=pay_cycle.value,
+                        hours_per_lesson=hpl_val,
+                        lessons_per_month=lpm_val,
                         schedule=sched.value, mode=mode.value,
                     ))
                 else:
                     svc.groups.add(prog.value or "", track.value or "", level.value or "", instr.value,
                                    sched.value or "", mode.value, instructor_hourly_rate=r_val,
-                                   pay_cycle=pay_cycle.value)
+                                   pay_cycle=pay_cycle.value,
+                                   hours_per_lesson=hpl_val, lessons_per_month=lpm_val)
                 d.close()
                 ok("تم الحفظ")
                 if on_saved:
@@ -108,7 +119,7 @@ def _promote_dialog(ctx: AppContext, group, on_saved=None) -> None:
         ui.label("سيتم تحديث مستوى المجموعة ويمكنك اختيار تجديد حصص ورسوم الطلاب النشطين تلقائيًا.").classes("text-xs muted")
         lvl_sel = ui.select(levels, label="المستوى الجديد *", value=next_lvl,
                             new_value_mode="add-unique", with_input=True).props("outlined dense").classes("w-full")
-        add_les = C.num_input("إضافة حصص لكل طالب نشط", config.LESSONS_PER_MONTH, "100%", "حصة", min_=0)
+        add_les = C.num_input("إضافة حصص لكل طالب نشط", config.LESSONS_PER_PAID_MONTH, "100%", "حصة", min_=0)
         fee_in = C.num_input("إضافة رسوم شهرية للمستوى الجديد (اختياري)", 0, "100%", "ج.م", min_=0)
         with ui.row().classes("justify-end gap-2 w-full"):
             ui.button("إلغاء", on_click=d.close).props("flat no-caps")
@@ -162,14 +173,55 @@ def _programs_dialog(ctx: AppContext, on_changed=None) -> None:
         @guarded
         def del_p(e) -> None:
             pname = e.args["name"]
-            svc.groups.delete_program(pname)
-            ctx.audit.log(Action.UPDATE, "Programs", pname, before={"program": pname}, after={"deleted": True})
-            set_rows(pt, svc.groups.program_stats())
-            ok(f"تم حذف البرنامج «{pname}»")
-            if on_changed:
-                on_changed()
+            C.confirm_dialog(
+                f"تأكيد حذف البرنامج التعليمي «{pname}»؟",
+                lambda: (svc.groups.delete_program(pname),
+                         ctx.audit.log(Action.UPDATE, "Programs", pname, before={"program": pname}, after={"deleted": True}),
+                         set_rows(pt, svc.groups.program_stats()),
+                         ok(f"تم حذف البرنامج «{pname}»"),
+                         on_changed() if on_changed else None),
+                "تأكيد الحذف", danger=True)
 
         pt.on("del_p", del_p)
+        with ui.row().classes("justify-end w-full"):
+            ui.button("إغلاق", on_click=d.close).props("flat no-caps")
+    d.open()
+
+
+def _students_dialog(ctx: AppContext, group, on_changed=None) -> None:
+    led = ctx.svc.ledger()
+    students = []
+    for enr in led.enrollments:
+        if enr.group_id != group.group_id or enr.status not in ("active", "paused"):
+            continue
+        st = led.students.get(enr.student_id)
+        if st:
+            students.append((enr, st))
+
+    with ui.dialog() as d, ui.card().classes("p-5 gap-3").style("width:620px;max-width:96vw"):
+        ui.label(f"طلاب المجموعة — {ctx.svc.groups.label(group)}").classes("text-lg font-bold")
+        if not students:
+            C.empty_hint("لا يوجد طلاب نشطون في هذه المجموعة", "group")
+        for enr, st in students:
+            with ui.row().classes("w-full items-center justify-between gap-3"):
+                with ui.column().classes("gap-0"):
+                    ui.label(st.name_ar).classes("font-bold")
+                    ui.label(f"رقم الطالب: {st.student_id}").classes("text-xs muted")
+
+                def remove(e=enr, student=st) -> None:
+                    C.confirm_dialog(
+                        f"إزالة «{student.name_ar}» من المجموعة؟\nسيتم الاحتفاظ ببياناته المالية والأكاديمية.",
+                        lambda e=e: (
+                            ctx.svc.students.set_enrollment_status(e.enrollment_id, "cancelled"),
+                            d.close(),
+                            ok("تمت إزالة الطالب من المجموعة"),
+                            on_changed() if on_changed else None,
+                        ),
+                        yes_label="إزالة من المجموعة",
+                        danger=True,
+                    )
+
+                ui.button("إزالة", icon="person_remove", on_click=remove).props("outline no-caps color=negative")
         with ui.row().classes("justify-end w-full"):
             ui.button("إغلاق", on_click=d.close).props("flat no-caps")
     d.open()
@@ -198,6 +250,8 @@ def body(ctx: AppContext) -> None:
         rows = []
         from services.common import money, normalize_ar
         for g in led.groups.values():
+            if getattr(g, "status", "active") == "inactive":
+                continue
             if flt["program"] and g.cost_center != flt["program"]:
                 continue
             if flt["mode"] and g.mode != flt["mode"]:
@@ -245,10 +299,24 @@ def body(ctx: AppContext) -> None:
                             col("mode", "النظام"), col("students", "عدد الطلاب"),
                             col("actions", "")], [], "id", no_data="لا توجد مجموعات بعد")
         C.action_buttons(table, [
+            ("students", "group", "الطلاب وإزالة عضو", "primary"),
             ("promote", "trending_up", "ترقية المستوى", "positive"),
             ("edit", "edit", "تعديل", "primary"),
+            ("delete", "delete", "حذف المجموعة", "negative"),
         ])
+        table.on("students", lambda e: _students_dialog(ctx, svc.ledger().groups.get(e.args["id"]), refresh))
         table.on("promote", lambda e: _promote_dialog(ctx, svc.ledger().groups.get(e.args["id"]), refresh))
         table.on("edit", lambda e: _group_dialog(ctx, svc.ledger().groups.get(e.args["id"]), refresh))
+
+        @guarded
+        def delete_group(e) -> None:
+            gid = int(e.args["id"])
+            C.confirm_dialog(
+                f"تأكيد حذف المجموعة «{e.args.get('program', gid)}»؟",
+                lambda: (svc.groups.delete_group(gid),
+                         ok("تم حذف المجموعة"),
+                         refresh()),
+                "تأكيد الحذف", danger=True)
+        table.on("delete", delete_group)
     refresh()
 

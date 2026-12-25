@@ -575,6 +575,24 @@ class StudentService:
         self.repo.append(Sheet.FEE_SCHEDULE, dict(enrollment_id=enrollment_id, item=item,
                                                   month=month, amount_due=amount))
 
+    def update_monthly_fee(self, enrollment_id: int, amount: float) -> int:
+        if amount is None or amount <= 0:
+            raise ServiceError("قيمة الاشتراك الشهري يجب أن تكون أكبر من صفر.")
+        if not self.repo.get(Sheet.ENROLLMENTS, enrollment_id=enrollment_id):
+            raise ServiceError("الاشتراك غير موجود.")
+
+        summary = self.svc.ledger().summary(enrollment_id)
+        months = [line.month for line in summary.lines if line.item == "monthly" and line.remaining > 0.005]
+        if not months:
+            raise ServiceError("لا توجد أشهر اشتراك غير مسددة لتعديلها.")
+
+        with self.repo.transaction():
+            for month in months:
+                self.repo.update(Sheet.FEE_SCHEDULE,
+                                 {"enrollment_id": enrollment_id, "item": "monthly", "month": month},
+                                 {"amount_due": round(float(amount), 2)})
+        return len(months)
+
     def set_lessons(self, enrollment_id: int, lessons: int) -> None:
         if lessons < 0:
             raise ServiceError("عدد الحصص لا يمكن أن يكون سالبًا.")
@@ -583,6 +601,14 @@ class StudentService:
 
     def set_enrollment_status(self, enrollment_id: int, status: str) -> None:
         self.repo.update(Sheet.ENROLLMENTS, {"enrollment_id": enrollment_id}, {"status": status})
+
+    def remove_from_group(self, student_id: int, group_id: int) -> None:
+        """Remove (un-enroll) a student from a specific group by cancelling the active enrollment."""
+        for e in self.repo.read(Sheet.ENROLLMENTS):
+            if e.student_id == student_id and e.group_id == group_id and e.status in ("active", "paused"):
+                self.repo.update(Sheet.ENROLLMENTS, {"enrollment_id": e.enrollment_id}, {"status": "cancelled"})
+                return
+        raise ServiceError("الطالب غير مشترك في هذه المجموعة (أو الاشتراك غير نشط).")
 
 
 class GroupService:
@@ -706,11 +732,16 @@ class GroupService:
 
     def add(self, cost_center: str, track: str = "", level: str = "", instructor_id: Optional[int] = None,
             schedule: str = "", mode: str = "onsite", instructor_hourly_rate: Optional[float] = None,
-            pay_cycle: str = "monthly") -> int:
+            pay_cycle: str = "monthly", hours_per_lesson: Optional[float] = None,
+            lessons_per_month: Optional[int] = None) -> int:
         if not (cost_center or "").strip():
             raise ServiceError("اختر البرنامج.")
         if instructor_hourly_rate is not None and instructor_hourly_rate < 0:
             raise ServiceError("سعر ساعة المدرب لا يمكن أن يكون سالبًا.")
+        if hours_per_lesson is not None and hours_per_lesson < 0:
+            raise ServiceError("ساعات الحصة لا يمكن أن تكون سالبة.")
+        if lessons_per_month is not None and lessons_per_month < 0:
+            raise ServiceError("عدد الحصص في الشهر لا يمكن أن يكون سالبًا.")
         if instructor_id:
             ins = self.repo.get(Sheet.INSTRUCTORS, instructor_id=instructor_id)
             if ins:
@@ -725,7 +756,9 @@ class GroupService:
                                                 level=level, instructor_id=instructor_id,
                                                 instructor_hourly_rate=instructor_hourly_rate,
                                                 pay_cycle=pay_cycle or "monthly",
-                                                schedule=schedule, mode=mode))
+                                                schedule=schedule, mode=mode, status="active",
+                                                hours_per_lesson=hours_per_lesson,
+                                                lessons_per_month=lessons_per_month))
         progs = self.list_programs()
         if clean_cc not in progs and self.repo.get_setting("programs_ar") is not None:
             # Keep custom program added via group creation in the managed list
@@ -737,7 +770,28 @@ class GroupService:
         if "instructor_hourly_rate" in changes and changes["instructor_hourly_rate"] is not None:
             if float(changes["instructor_hourly_rate"]) < 0:
                 raise ServiceError("سعر ساعة المدرب لا يمكن أن يكون سالبًا.")
+        if "hours_per_lesson" in changes and changes["hours_per_lesson"] is not None:
+            if float(changes["hours_per_lesson"]) < 0:
+                raise ServiceError("ساعات الحصة لا يمكن أن تكون سالبة.")
+        if "lessons_per_month" in changes and changes["lessons_per_month"] is not None:
+            if int(changes["lessons_per_month"]) < 0:
+                raise ServiceError("عدد الحصص في الشهر لا يمكن أن يكون سالبًا.")
         self.repo.update(Sheet.GROUPS, {"group_id": group_id}, changes)
+
+    def delete_group(self, group_id: int) -> None:
+        """Soft-delete a group. Guards against active enrollments and held sessions."""
+        g = self.repo.get(Sheet.GROUPS, group_id=group_id)
+        if not g:
+            raise ServiceError("المجموعة غير موجودة.")
+        active_enr = [e for e in self.repo.read(Sheet.ENROLLMENTS)
+                      if e.group_id == group_id and e.status in ("active", "paused")]
+        if active_enr:
+            raise ServiceError("لا يمكن حذف المجموعة؛ يوجد طلاب منضمين نشطين. أزل الطلاب أولاً.")
+        held_sessions = [s for s in self.repo.read(Sheet.SESSIONS)
+                         if s.group_id == group_id and s.status == "held"]
+        if held_sessions:
+            raise ServiceError("لا يمكن حذف المجموعة؛ هناك حصص منفذة مسجلة لها.")
+        self.repo.update(Sheet.GROUPS, {"group_id": group_id}, {"status": "inactive"})
 
     def label(self, g) -> str:
         parts = [g.cost_center, g.level or "", g.schedule or ""]

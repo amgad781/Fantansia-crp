@@ -53,7 +53,7 @@ def body(ctx: AppContext) -> None:
     @ui.refreshable
     def content() -> None:
         if f["mode"] == "months":
-            if f["first"] > f["last"]:
+            if not f["first"] or not f["last"] or f["first"] > f["last"]:
                 ui.label("بداية الفترة بعد نهايتها.").classes("text-warning")
                 return
             months = months_between(f["first"], f["last"])
@@ -94,6 +94,9 @@ def body(ctx: AppContext) -> None:
             C.stat_card("نسبة التحصيل", f"{kpis['collection_rate']:g}%", "pie_chart", "success")
             C.stat_card("نسبة الحضور", f"{kpis['attendance_rate']:g}%", "fact_check", "accent")
             C.stat_card("فيزا معلّقة بالفترة", f"{money(kpis['pending_visa'])} ج.م ({kpis['pending_visa_count']})", "credit_score", "warning")
+            C.stat_card("المستلم فعليًا من الفيزا", f"{money(kpis['settled_visa'])} ج.م", "account_balance", "success")
+            C.stat_card("فرق بوابة الدفع", f"{money(kpis['visa_gateway_difference'])} ج.م", "percent", "accent")
+            C.stat_card("تسويات بلا مبلغ فعلي مسجل", f"{kpis['settled_visa_unrecorded_count']} عملية", "report_problem", "warning")
 
         with card(chart_title):
             ui.echart(bar_options([s["label"] for s in series], [
@@ -151,13 +154,39 @@ def body(ctx: AppContext) -> None:
             raise ServiceError("بداية الفترة بعد نهايتها.")
         path = ex.export_period_report_pdf(ctx, lo, hi, program=f["program"])
         if open_direct:
-            ex.open_path(path)
+            ex.print_path(path)
         else:
             C.pdf_dialog(path, "تم تصدير تقرير لوحة التحكم والتحليل المالي (PDF)")
 
+    def _pick_student_dialog() -> None:
+        from ui.students_page import student_report_dialog
+        led = ctx.svc.ledger()
+        st_opts = {s.student_id: f"{s.name_ar} (#{s.student_id})" for s in sorted(led.students.values(), key=lambda s: s.name_ar)}
+        if not st_opts:
+            ui.notify("لا يوجد طلاب مسجلون حالياً.", type="warning")
+            return
+        with ui.dialog() as d, ui.card().classes("p-5 gap-3").style("width:480px;max-width:96vw"):
+            with ui.row().classes("w-full items-center justify-between border-b pb-2"):
+                ui.label("تقرير طالب مخصص").classes("text-lg font-bold text-primary")
+                ui.button(icon="close", on_click=d.close).props("flat dense round")
+            ui.label("اختر الطالب لفتح خيارات التقرير المخصص وتصديره:").classes("text-sm text-muted")
+            st_sel = ui.select(st_opts, value=next(iter(st_opts)), with_input=True, label="الطالب").props("outlined dense").classes("w-full")
+            with ui.row().classes("justify-end gap-2 w-full pt-2"):
+                ui.button("إلغاء", on_click=d.close).props("flat no-caps")
+                def proceed():
+                    sid = st_sel.value
+                    d.close()
+                    st = led.students.get(int(sid))
+                    if st:
+                        student_report_dialog(ctx, st)
+                ui.button("متابعة لخيارات التقرير", icon="arrow_forward", on_click=proceed).props("unelevated no-caps color=primary")
+        d.open()
+
     with ui.row().classes("w-full items-center justify-between"):
         C.section_title("التقارير", "ملخص مالي وتحليل بيانات شامل للفترة المختارة (بالشهور أو بالأيام)")
-        with ui.row().classes("gap-2"):
+        with ui.row().classes("gap-2 flex-wrap"):
+            ui.button("تقرير طالب مخصص", icon="badge", on_click=_pick_student_dialog) \
+                .props("unelevated no-caps color=secondary")
             ui.button("تصدير تقرير وتحليل PDF", icon="picture_as_pdf", on_click=lambda: export_pdf(False)) \
                 .props("unelevated no-caps color=primary")
             ui.button("طباعة التقرير PDF", icon="print", on_click=lambda: export_pdf(True)) \

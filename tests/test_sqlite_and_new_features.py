@@ -78,16 +78,29 @@ def test_visa_payment_settlement_and_per_group_instructor_rate(tmp_path):
         cost_center="بايثون", description="اشتراك شهري", bank_ref="POS-7788",
     )
     assert rec.method == "visa" and rec.settlement_status == "pending" and rec.bank_ref == "POS-7788"
+    assert rec.amount == 1200 and rec.bank_received_amount is None
 
     sm = svc.receipts.settlement_summary(method="visa")
     assert sm["pending_amount"] == 1200 and sm["settled_amount"] == 0 and sm["pending_count"] == 1
+    assert sm["total_amount"] == 1200 and sm["fee_amount"] == 0
 
-    # Confirm Visa settlement into academy bank account
-    updated = svc.receipts.set_settlement(rec.serial, "settled", bank_ref="BANK-OK-99")
-    assert updated.settlement_status == "settled" and updated.bank_ref == "BANK-OK-99" and updated.settled_by == "owner"
+    # Do not include an actual bank amount until the user records it
+    with pytest.raises(ServiceError, match="أدخل المبلغ"):
+        svc.receipts.set_settlement(rec.serial, "settled", bank_ref="BANK-OK-99")
+    assert svc.receipts.settlement_summary(method="visa")["settled_amount"] == 0
+
+    # Confirm actual Visa settlement into academy bank account
+    updated = svc.receipts.set_settlement(rec.serial, "settled", bank_ref="BANK-OK-99",
+                                         bank_received_amount=1170)
+    assert updated.settlement_status == "settled" and updated.bank_ref == "BANK-OK-99"
+    assert updated.settled_by == "owner" and updated.bank_received_amount == 1170
 
     sm_after = svc.receipts.settlement_summary(method="visa")
-    assert sm_after["pending_amount"] == 0 and sm_after["settled_amount"] == 1200
+    assert sm_after["pending_amount"] == 0 and sm_after["settled_amount"] == 1170
+    assert sm_after["fee_amount"] == 30 and sm_after["total_amount"] == 1200
+    report = svc.reports.period_analysis(TODAY, TODAY)
+    assert report["kpis"]["settled_visa"] == 1170
+    assert report["kpis"]["visa_gateway_difference"] == 30
 
     # Attendance check_in, check_out, notes & Expense recipient/attachment
     svc.attendance.mark(s1, sid, "present", notes="ممتاز", check_in=time(16, 2), check_out=time(17, 0))

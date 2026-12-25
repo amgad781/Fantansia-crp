@@ -211,6 +211,8 @@ def reason_dialog(title: str, on_submit: Callable[[str], None], yes_label: str =
 
 
 def pdf_dialog(path, title: str = "تم إنشاء الملف") -> None:
+    from pathlib import Path
+    is_pdf = Path(path).suffix.lower() == ".pdf"
     with ui.dialog() as d, ui.card().classes("p-5 gap-3").style("min-width:400px;max-width:90vw"):
         with ui.row().classes("items-center gap-2"):
             ui.icon("task_alt", size="28px").classes("text-positive")
@@ -220,7 +222,9 @@ def pdf_dialog(path, title: str = "تم إنشاء الملف") -> None:
             ui.button("إغلاق", on_click=d.close).props("flat no-caps")
             ui.button("فتح المجلد", icon="folder_open", on_click=lambda: ex.open_path(path, folder=True)) \
                 .props("outline no-caps")
-            ui.button("فتح / طباعة", icon="print", on_click=lambda: ex.open_path(path)).props("unelevated no-caps")
+            ui.button("فتح", icon="open_in_new", on_click=lambda: ex.open_path(path)).props("outline no-caps")
+            if is_pdf:
+                ui.button("طباعة", icon="print", on_click=guarded(lambda: ex.print_path(path))).props("unelevated no-caps")
     d.open()
 
 

@@ -32,7 +32,7 @@ NICEGUI_STORAGE_DIR = DATA_DIR / ".nicegui"
 ASSETS_DIR = RESOURCE_DIR / "assets"
 FONT_UI_FILE = ASSETS_DIR / "fonts" / "Cairo-Variable.ttf"   # UI (variable font)
 LOGO_FILE = ASSETS_DIR / "logo.png"
-CERTIFICATE_BG = ASSETS_DIR / "certificate.jpg"
+CERTIFICATE_BG = ASSETS_DIR / "certificate.webp"
 ICON_FILE = ASSETS_DIR / "logo.ico"
 
 # --- Backups ---------------------------------------------------------------
@@ -47,7 +47,7 @@ CONSUMING_ATTENDANCE = ("present", "late", "absent")   # open decision #4 ("excu
 MAX_BACKDATE_DAYS = 62             # entry-date validation (see schemas.validate_entry_date)
 
 # --- Security --------------------------------------------------------------
-MIN_PASSWORD_LEN = 6
+MIN_PASSWORD_LEN = 8
 MAX_LOGIN_ATTEMPTS = 5
 LOGIN_LOCK_SECONDS = 60
 AUTO_LOGOUT_MINUTES = 20

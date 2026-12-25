@@ -53,6 +53,9 @@ def body(ctx: AppContext) -> None:
         for r in rows:
             st = r["settlement_status"]
             r["amount_label"] = money(r["amount"]) + " ج.م"
+            r["fee_label"] = money(r["card_fee"]) + " ج.م" if r["card_fee"] is not None else "—"
+            r["net_label"] = money(r["bank_received_amount"]) + " ج.م" \
+                if r["bank_received_amount"] is not None else "لم يُسجّل بعد"
             r["settlement_label"] = config.SETTLEMENT_STATUS_AR.get(st, st)
             r["settlement_color"] = SETTLEMENT_COLOR.get(st, "grey")
             r["bank_ref_label"] = r.get("bank_ref") or "—"
@@ -61,7 +64,7 @@ def body(ctx: AppContext) -> None:
                 r["settled_info"] = f"{r['settled_at']}{by}"
             else:
                 r["settled_info"] = "—"
-            r["can_settle"] = st == "pending"
+            r["can_settle"] = st == "pending" or r["bank_received_amount"] is None
             r["can_unsettle"] = st == "settled"
         return rows
 
@@ -70,10 +73,11 @@ def body(ctx: AppContext) -> None:
         method_scope = flt["method"] if flt["method"] not in ("", "non_cash") else "visa"
         sm = svc.receipts.settlement_summary(method=method_scope)
         with ui.row().classes("w-full gap-3"):
-            C.stat_card("معلّق (قيد التحصيل)", f"{money(sm['pending_amount'])} ج.م", "pending_actions", "warning")
-            C.stat_card("في حساب الأكاديمية", f"{money(sm['settled_amount'])} ج.م", "account_balance", "success")
-            C.stat_card("إجمالي المعاملات", f"{money(sm['total_amount'])} ج.م", "credit_card", "primary")
-            C.stat_card("عمليات بانتظار التأكيد", f"{sm['pending_count']} عملية", "Receipt_long", "accent")
+            C.stat_card("إجمالي الإيصالات المعلّقة", f"{money(sm['pending_amount'])} ج.م", "pending_actions", "warning")
+            C.stat_card("المستلم فعليًا", f"{money(sm['settled_amount'])} ج.م", "account_balance", "success")
+            C.stat_card("فرق العمولة / الخصم", f"{money(sm['fee_amount'])} ج.م", "percent", "accent")
+            C.stat_card("إجمالي الإيصالات", f"{money(sm['total_amount'])} ج.م", "credit_card", "primary")
+            C.stat_card("عمليات تنتظر إدخال المستلم", f"{sm['pending_count'] + sm['settled_unknown_count']} عملية", "receipt_long", "accent")
 
     def refresh(init: bool = False) -> None:
         try:
@@ -87,7 +91,7 @@ def body(ctx: AppContext) -> None:
 
     with ui.row().classes("w-full items-center justify-between"):
         C.section_title("متابعة الفيزا والبنك", "متابعة تحصيل مدفوعات الفيزا والتأكد من وصولها لحساب الأكاديمية البنكي")
-        ui.button("تأكيد تحصيل المعلّق المعروض", icon="done_all", on_click=lambda: _bulk_settle_dialog()).props("unelevated no-caps")
+        ui.button("تسجيل المستلم للمعلّق المعروض", icon="done_all", on_click=lambda: _bulk_settle_dialog()).props("unelevated no-caps")
 
     stats_bar()
 
@@ -109,7 +113,9 @@ def body(ctx: AppContext) -> None:
             col("student", "الطالب", sortable=True),
             col("program", "البرنامج"),
             col("method", "الطريقة"),
-            col("amount_label", "المبلغ"),
+            col("amount_label", "إجمالي الإيصال"),
+            col("fee_label", "الفرق / الخصم"),
+            col("net_label", "المستلم فعليًا"),
             col("bank_ref_label", "مرجع البنك / الـ POS"),
             col("settlement_label", "حالة الحساب"),
             col("settled_info", "تاريخ التأكيد"),
@@ -118,7 +124,7 @@ def body(ctx: AppContext) -> None:
         table = data_table(columns, [], "serial", page_size=15, no_data="لا توجد معاملات مطابقة")
         C.badge_cell(table, "settlement_label", "settlement_color", "settlement_label")
         C.action_buttons(table, [
-            ("settle", "check_circle", "تأكيد دخول حساب الأكاديمية", "positive", "props.row.can_settle"),
+            ("settle", "paid", "تسجيل المبلغ المستلم فعليًا", "positive", "props.row.can_settle"),
             ("unsettle", "undo", "إرجاع إلى معلّق (قيد التحصيل)", "warning", "props.row.can_unsettle"),
             ("pdf", "picture_as_pdf", "تصدير الإيصال PDF", "primary"),
         ])
@@ -142,9 +148,16 @@ def body(ctx: AppContext) -> None:
             ui.notify("لا توجد عمليات معلّقة في القائمة الحالية.", type="info", position="top")
             return
         total_amt = sum(r["amount"] for r in pending_rows)
+        received_inputs = {}
         with ui.dialog() as d, ui.card().classes("p-5 gap-3").style("width:440px;max-width:96vw"):
-            ui.label("تأكيد تحصيل المعاملات المعلّقة").classes("text-lg font-bold")
-            ui.label(f"سيتم تأكيد وصول {len(pending_rows)} عملية بإجمالي {money(total_amt)} ج.م إلى حساب الأكاديمية.").classes("text-sm muted")
+            ui.label("تسجيل المبالغ المستلمة فعليًا").classes("text-lg font-bold")
+            ui.label(f"عدد العمليات: {len(pending_rows)} — إجمالي الإيصالات: {money(total_amt)} ج.م") \
+                .classes("text-sm muted")
+            with ui.column().classes("w-full gap-2 max-h-64 overflow-y-auto"):
+                for row in pending_rows:
+                    received_inputs[row["serial"]] = C.num_input(
+                        f"المستلم فعليًا للإيصال #{row['serial']} (إجمالي {money(row['amount'])} ج.م)",
+                        None, "100%", "ج.م", min_=0.01)
             ref = ui.input("مرجع التسوية البنكية / رقم الحافظة (اختياري)").props("outlined dense").classes("w-full")
             sdate = DateField("تاريخ دخول الحساب", today(), width="100%")
             with ui.row().classes("justify-end gap-2 w-full"):
@@ -152,11 +165,19 @@ def body(ctx: AppContext) -> None:
 
                 @guarded
                 def go() -> None:
+                    amounts = {serial: float(field.value or 0) for serial, field in received_inputs.items()}
+                    invalid = [r for r in pending_rows
+                               if amounts[r["serial"]] <= 0 or amounts[r["serial"]] > r["amount"]]
+                    if invalid:
+                        ui.notify("أدخل لكل إيصال مبلغًا أكبر من صفر ولا يتجاوز إجماليه.", type="warning")
+                        return
                     dt = sdate.get() or today()
                     for r in pending_rows:
-                        svc.receipts.set_settlement(r["serial"], "settled", bank_ref=ref.value or r.get("bank_ref"), settled_at=dt)
+                        svc.receipts.set_settlement(
+                            r["serial"], "settled", bank_ref=ref.value or r.get("bank_ref"), settled_at=dt,
+                            bank_received_amount=amounts[r["serial"]])
                     d.close()
-                    ok(f"تم تأكيد تحصيل {len(pending_rows)} عملية")
+                    ok(f"تم تسجيل المبلغ المستلم لـ {len(pending_rows)} عملية")
                     refresh()
 
                 ui.button("تأكيد التحصيل", on_click=go).props("unelevated no-caps color=positive")
@@ -167,8 +188,20 @@ def body(ctx: AppContext) -> None:
 
 def _settle_dialog(ctx: AppContext, row: dict, on_saved) -> None:
     with ui.dialog() as d, ui.card().classes("p-5 gap-3").style("width:430px;max-width:96vw"):
-        ui.label(f"تأكيد تحصيل إيصال #{row['serial']}").classes("text-lg font-bold")
-        ui.label(f"الطالب: {row['student']}  |  المبلغ: {row['amount_label']}").classes("text-sm muted")
+        ui.label(f"تسجيل التحصيل الفعلي للإيصال #{row['serial']}").classes("text-lg font-bold")
+        ui.label(f"الطالب: {row['student']}  |  إجمالي الإيصال: {row['amount_label']}").classes("text-sm muted")
+        received = C.num_input("المبلغ الذي وصل فعليًا", row.get("bank_received_amount"), "100%", "ج.م", min_=0.01)
+        difference = ui.label("").classes("text-sm font-bold")
+
+        def update_difference() -> None:
+            if received.value is None:
+                difference.set_text("سيُحسب الفرق بعد إدخال المبلغ المستلم.")
+            else:
+                fee = round(float(row["amount"]) - float(received.value), 2)
+                difference.set_text(f"فرق العمولة / الخصم: {money(fee)} ج.م")
+
+        received.on_value_change(lambda _: update_difference())
+        update_difference()
         ref = ui.input("رقم المرجع البنكي / Auth Code (اختياري)", value=row.get("bank_ref") or "") \
             .props("outlined dense autofocus").classes("w-full")
         sdate = DateField("تاريخ دخول الحساب", today(), width="100%")
@@ -182,9 +215,10 @@ def _settle_dialog(ctx: AppContext, row: dict, on_saved) -> None:
                     "settled",
                     bank_ref=(ref.value or "").strip() or None,
                     settled_at=sdate.get() or today(),
+                    bank_received_amount=float(received.value) if received.value is not None else None,
                 )
                 d.close()
-                ok("تم تأكيد دخول المبلغ في حساب الأكاديمية")
+                ok("تم تسجيل المبلغ المستلم فعليًا")
                 on_saved()
 
             ui.button("تأكيد التحصيل", on_click=save).props("unelevated no-caps color=positive")

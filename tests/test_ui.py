@@ -1,9 +1,11 @@
 """UI smoke + interaction tests (NiceGUI user simulation):  python -m pytest -q tests/test_ui.py"""
 import asyncio
 from datetime import date, time, timedelta
+from pathlib import Path
 
 import pytest
 from nicegui import ui
+from nicegui.elements.upload_files import SmallFileUpload
 from nicegui.testing import User
 
 import config
@@ -260,6 +262,98 @@ async def test_receipt_saved_from_the_form(user: User, app):
     assert app.repo.get(Sheet.RECEIPTS, serial=221).status == "reversed"
 
 
+async def test_receipt_upload_is_saved_and_attached(user: User, app, tmp_path, monkeypatch):
+    ids = populate(app)
+    data_dir = tmp_path / "data"
+    screenshot_dir = data_dir / "payment_screenshots"
+    monkeypatch.setattr(config, "DATA_DIR", data_dir)
+    monkeypatch.setattr(config, "PAYMENT_SCREENSHOTS_DIR", screenshot_dir)
+    app.auth.login("reception", RECEP_PW)
+    app.nav["student_id"] = ids["sid"]
+    await user.open("/receipts")
+
+    next(iter(user.find(kind=ui.toggle).elements)).set_value("instapay")
+    uploader = next(iter(user.find(kind=ui.upload).elements))
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"image-data"
+    await uploader.handle_uploads([
+        SmallFileUpload(name="proof.png", content_type="image/png", _data=png_bytes)
+    ])
+    await uploader.handle_uploads([
+        SmallFileUpload(name="proof.png", content_type="image/png", _data=png_bytes)
+    ])
+    await asyncio.sleep(0.1)
+    user.find("حفظ الإيصال").click()
+    await user.should_see("تم حفظ الإيصال رقم 221")
+
+    rec = app.repo.get(Sheet.RECEIPTS, serial=221)
+    assert rec.payment_screenshot
+    saved_image = Path(rec.payment_screenshot)
+    assert saved_image.parent == screenshot_dir
+    assert saved_image.read_bytes() == png_bytes
+    assert len(list(screenshot_dir.glob("*_payment_221.png"))) == 1
+
+
+async def test_visa_receipt_keeps_gross_amount_without_received_amount(user: User, app):
+    ids = populate(app)
+    app.auth.login("reception", RECEP_PW)
+    app.nav["student_id"] = ids["sid"]
+    await user.open("/receipts")
+
+    next(iter(user.find(kind=ui.toggle).elements)).set_value("visa")
+    field(user, ui.number, "المبلغ *").set_value(1000)
+    user.find("حفظ الإيصال").click()
+    await user.should_see("تم حفظ الإيصال رقم 221")
+
+    rec = app.repo.get(Sheet.RECEIPTS, serial=221)
+    assert rec.amount == 1000 and rec.bank_received_amount is None
+
+
+async def test_settlement_page_shows_gateway_fee_and_net(user: User, app):
+    ids = populate(app)
+    app.svc.receipts.create(student_id=ids["sid"], enrollment_id=ids["eid"],
+                            amount=1000, method="visa")
+    app.auth.login("owner", OWNER_PW)
+    await user.open("/settlements")
+
+    await user.should_see("المستلم فعليًا")
+    table = next(iter(user.find(kind=ui.table).elements))
+    row = table.rows[0]
+    assert row["amount_label"] == "1,000 ج.م"
+    assert row["fee_label"] == "—" and row["net_label"] == "لم يُسجّل بعد"
+    assert app.svc.receipts.settlement_summary(method="visa")["settled_amount"] == 0
+
+    fire(table, "settle", row)
+    field(user, ui.number, "المبلغ الذي وصل فعليًا").set_value(970)
+    await user.should_see("فرق العمولة / الخصم: 30 ج.م")
+    press(user, "تأكيد التحصيل")
+    await user.should_see("تم تسجيل المبلغ المستلم فعليًا")
+
+    receipt = app.repo.get(Sheet.RECEIPTS, serial=row["serial"])
+    assert receipt.amount == 1000 and receipt.bank_received_amount == 970
+    settled = app.svc.receipts.settlement_summary(method="visa")
+    assert settled["settled_amount"] == 970 and settled["fee_amount"] == 30
+
+
+async def test_bulk_settlement_records_actual_amount_per_receipt(user: User, app):
+    ids = populate(app)
+    for gross in (1000, 500):
+        app.svc.receipts.create(student_id=ids["sid"], enrollment_id=ids["eid"],
+                                amount=gross, method="visa")
+    app.auth.login("owner", OWNER_PW)
+    await user.open("/settlements")
+    press(user, "تسجيل المستلم للمعلّق المعروض")
+
+    field(user, ui.number, "المستلم فعليًا للإيصال #221 (إجمالي 1,000 ج.م)").set_value(970)
+    field(user, ui.number, "المستلم فعليًا للإيصال #222 (إجمالي 500 ج.م)").set_value(430)
+    press(user, "تأكيد التحصيل")
+
+    first = app.repo.get(Sheet.RECEIPTS, serial=221)
+    second = app.repo.get(Sheet.RECEIPTS, serial=222)
+    assert first.bank_received_amount == 970 and second.bank_received_amount == 430
+    summary = app.svc.receipts.settlement_summary(method="visa")
+    assert summary["settled_amount"] == 1400 and summary["fee_amount"] == 100
+
+
 async def test_receipt_form_shows_business_errors(user: User, app):
     ids = populate(app)
     app.auth.login("reception", RECEP_PW)
@@ -421,9 +515,20 @@ async def test_student_profile_dialogs(user: User, app):
     press(user, "حفظ")
     await asyncio.sleep(0.4)                                                 # simulated page reload settles
     assert any(f.amount_due == 250 and f.item == "other" for f in app.repo.read(Sheet.FEE_SCHEDULE))
+    # edit the registered subscription amount; paid history stays fixed, outstanding months are recalculated
+    await user.open(f"/students/{ids['sid']}")
+    user.find("الاشتراك والرسوم").click()
+    press(user, "تعديل الاشتراك")
+    field(user, ui.number, "قيمة الاشتراك الشهرية الجديدة").set_value(1800)
+    await user.should_see("المتبقي المتوقع: 3,850 ج.م")
+    press(user, "حفظ التعديل")
+    await asyncio.sleep(0.4)
+    updated_summary = app.svc.ledger().summary(ids["eid"])
+    assert updated_summary.due == 5350 and updated_summary.paid == 1500
+    assert updated_summary.remaining_fees == 3850
     # new enrollment in another group
     await user.open(f"/students/{ids['sid']}")
-    press(user, "اشتراك جديد في مجموعة")
+    press(user, "إضافة لمجموعة")
     field(user, ui.select, "المجموعة").set_value(g2)
     field(user, ui.number, "قيمة الاشتراك الشهري").set_value(900)
     press(user, "حفظ")
@@ -592,6 +697,25 @@ async def test_users_dialogs_and_backup(user: User, app):
     app.auth.login("owner", OWNER_PW)
     press(user, "نسخة احتياطية الآن")
     assert app.repo.list_backups()
+
+
+async def test_permission_checkbox_changes_without_server_echo(user: User, app, monkeypatch):
+    app.auth.login("owner", OWNER_PW)
+    await user.open("/users")
+    press(user, "مستخدم جديد")
+
+    checkbox = next(iter(user.find(kind=ui.checkbox).elements))
+    assert checkbox.LOOPBACK is False
+    listener = next(listener for listener in checkbox._event_listeners.values()
+                    if listener.type == "update:modelValue")
+    old_value = checkbox.value
+    updates = []
+    monkeypatch.setattr(checkbox.client.outbox, "enqueue_update", lambda element: updates.append(element))
+
+    checkbox._handle_event({"listener_id": listener.id, "args": not old_value})
+
+    assert checkbox.value is (not old_value)
+    assert checkbox not in updates
 
 
 async def test_group_edit(user: User, app):

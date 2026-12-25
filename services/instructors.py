@@ -125,6 +125,24 @@ class InstructorService:
                             cyc = g_data["pay_cycle"]
                             if cyc in ("monthly", "every_4_lessons"):
                                 g_ch["pay_cycle"] = cyc
+                        if "hours_per_lesson" in g_data:
+                            hpl = g_data["hours_per_lesson"]
+                            if hpl is not None and str(hpl).strip() != "":
+                                hpl_v = float(hpl)
+                                if hpl_v < 0:
+                                    raise ServiceError("ساعات الحصة لا يمكن أن تكون سالبة.")
+                                g_ch["hours_per_lesson"] = hpl_v
+                            else:
+                                g_ch["hours_per_lesson"] = None
+                        if "lessons_per_month" in g_data:
+                            lpm = g_data["lessons_per_month"]
+                            if lpm is not None and str(lpm).strip() != "":
+                                lpm_v = int(lpm)
+                                if lpm_v < 0:
+                                    raise ServiceError("عدد الحصص في الشهر لا يمكن أن يكون سالبًا.")
+                                g_ch["lessons_per_month"] = lpm_v
+                            else:
+                                g_ch["lessons_per_month"] = None
                         if g_ch:
                             self.repo.update(Sheet.GROUPS, {"group_id": gid}, g_ch)
 
@@ -134,12 +152,8 @@ class InstructorService:
     def rate_for(self, instructor_id: int, on_date: date, group_id: Optional[int] = None) -> float:
         if group_id is not None:
             g = self.repo.get(Sheet.GROUPS, group_id=group_id)
-            if g and g.instructor_id == instructor_id and getattr(g, "instructor_hourly_rate", None):
-                hist = [h for h in self.repo.read(Sheet.RATE_HISTORY)
-                        if h.instructor_id == instructor_id and h.effective_from <= on_date
-                        and h.effective_from > _ALWAYS]
-                if not hist:
-                    return float(g.instructor_hourly_rate)
+            if g and g.instructor_id == instructor_id and getattr(g, "instructor_hourly_rate", None) is not None:
+                return float(g.instructor_hourly_rate)
         hist = [h for h in self.repo.read(Sheet.RATE_HISTORY)
                 if h.instructor_id == instructor_id and h.effective_from <= on_date]
         if hist:
@@ -162,9 +176,11 @@ class InstructorService:
         return round(sum((s.amount if s.amount is not None else (s.hours or 0) * (s.rate_applied or 0))
                          for s in sessions), 2)
 
-    def _paid(self, led: Ledger, instructor_id: int, d_from: date, d_to: date) -> float:
+    def _paid(self, led: Ledger, instructor_id: int, d_from: date, d_to: date,
+              group_id: Optional[int] = None) -> float:
         return round(sum(p.net or 0 for p in led.instructor_payments
                          if p.instructor_id == instructor_id and p.status == "paid"
+                         and (group_id is None or getattr(p, "group_id", None) == group_id)
                          and p.period_from <= d_to and p.period_to >= d_from), 2)
 
     def _adjustments(self, led: Ledger, instructor_id: int, d_from: date, d_to: date) -> tuple[float, float, str]:
@@ -253,7 +269,8 @@ class InstructorService:
             if q and q not in normalize_ar(f"{ins.name} {ins.instructor_id} {ins.phone or ''}"):
                 continue
             ss = self._held(led, ins.instructor_id, d_from, d_to, group_id=group_id)
-            gross, paid = self._gross(ss), self._paid(led, ins.instructor_id, d_from, d_to)
+            gross = self._gross(ss)
+            paid = self._paid(led, ins.instructor_id, d_from, d_to, group_id=group_id)
             bonuses, deductions, adj_notes = (
                 (0.0, 0.0, "") if group_id else self._adjustments(led, ins.instructor_id, d_from, d_to)
             )
@@ -320,7 +337,8 @@ class InstructorService:
                        session_ids: Optional[list[int]] = None) -> int:
         if d_to < d_from:
             raise ServiceError("نهاية الفترة قبل بدايتها.")
-        row = next((r for r in self.summary(d_from, d_to) if r["instructor_id"] == instructor_id), None)
+        row = next((r for r in self.summary(d_from, d_to, group_id=group_id if not session_ids else None)
+                    if r["instructor_id"] == instructor_id), None)
         if row is None:
             raise ServiceError("المدرب غير موجود.")
         if amount is None or amount <= 0:
@@ -345,8 +363,12 @@ class InstructorService:
         paid_b = sum(getattr(p, "bonuses", 0) or 0 for p in paid_rows)
         paid_d = sum(getattr(p, "deductions", 0) or 0 for p in paid_rows)
 
-        total_b = round(float(bonuses) if bonuses is not None else row.get("bonuses", 0.0), 2)
-        total_d = round(float(deductions) if deductions is not None else row.get("deductions", 0.0), 2)
+        if session_ids:
+            total_b = round(float(bonuses) if bonuses is not None else 0.0, 2)
+            total_d = round(float(deductions) if deductions is not None else 0.0, 2)
+        else:
+            total_b = round(float(bonuses) if bonuses is not None else row.get("bonuses", 0.0), 2)
+            total_d = round(float(deductions) if deductions is not None else row.get("deductions", 0.0), 2)
         if total_b < 0 or total_d < 0:
             raise ServiceError("المكافآت والخصومات لا يمكن أن تكون سالبة.")
 
@@ -354,8 +376,8 @@ class InstructorService:
         if amount > effective_due + _EPS:
             raise ServiceError(f"المبلغ أكبر من الصافي المستحق ({effective_due:,.2f}).")
 
-        this_b = round(max(0.0, total_b - paid_b), 2)
-        this_d = round(max(0.0, total_d - paid_d), 2)
+        this_b = 0.0 if session_ids and bonuses is None else round(max(0.0, total_b - (0.0 if session_ids else paid_b)), 2)
+        this_d = 0.0 if session_ids and deductions is None else round(max(0.0, total_d - (0.0 if session_ids else paid_d)), 2)
         this_notes = (notes or "").strip() or " ، ".join(
             (getattr(p, "notes", None) or "").strip()
             for p in pend_rows if (getattr(p, "notes", None) or "").strip()
@@ -421,9 +443,67 @@ class InstructorService:
             raise ServiceError("المجموعة غير موجودة.")
         self.repo.update(Sheet.GROUPS, {"group_id": group_id}, {"pay_cycle": pay_cycle})
 
+    def set_group_monthly_settings(self, group_id: int, hours_per_lesson: Optional[float],
+                                   lessons_per_month: Optional[int]) -> None:
+        """Configure planned hours/lesson and lessons/month on a group."""
+        self.svc.groups.update(group_id, {
+            "hours_per_lesson": hours_per_lesson,
+            "lessons_per_month": lessons_per_month,
+        })
+
+    def monthly_expected_gross(self, instructor_id: int, year: int, month: int) -> dict[str, Any]:
+        """Expected monthly gross = sum(hourly_rate * hours_per_lesson * lessons_per_month)
+        across the instructor's active monthly-cycle groups."""
+        ins = self.repo.get(Sheet.INSTRUCTORS, instructor_id=instructor_id)
+        if not ins:
+            raise ServiceError("المدرب غير موجود.")
+        led = Ledger(self.repo)
+        per_group = []
+        total = 0.0
+        for g in sorted(led.groups.values(), key=lambda gr: gr.group_id):
+            if getattr(g, "status", "active") == "inactive":
+                continue
+            if g.instructor_id != instructor_id:
+                continue
+            if (getattr(g, "pay_cycle", "monthly") or "monthly") != "monthly":
+                continue
+            hpl = getattr(g, "hours_per_lesson", None)
+            lpm = getattr(g, "lessons_per_month", None)
+            if hpl is None or lpm is None:
+                continue
+            rate = float(g.instructor_hourly_rate if g.instructor_hourly_rate is not None else (ins.hourly_rate or 0))
+            expected = round(rate * float(hpl) * int(lpm), 2)
+            total = round(total + expected, 2)
+            per_group.append(dict(
+                group_id=g.group_id,
+                label=self.svc.groups.label(g),
+                rate=rate,
+                hours_per_lesson=float(hpl),
+                lessons_per_month=int(lpm),
+                expected=expected,
+            ))
+        return dict(instructor_id=instructor_id, year=year, month=month, expected=total, per_group=per_group)
+
+    def monthly_due(self, instructor_id: int, year: int, month: int) -> dict[str, Any]:
+        """Monthly expected gross minus paid amounts for that month."""
+        from services.common import month_bounds
+        exp = self.monthly_expected_gross(instructor_id, year, month)
+        d_from, d_to = month_bounds(f"{year:04d}-{month:02d}")
+        paid = round(sum(float(p.net or 0) for p in self.payments(instructor_id, d_from, d_to) if p.status == "paid"), 2)
+        remaining = round(max(0.0, exp["expected"] - paid), 2)
+        return dict(
+            expected=exp["expected"],
+            paid=paid,
+            remaining=remaining,
+            per_group=exp["per_group"],
+        )
+
     def groups_for_instructor(self, instructor_id: int) -> list[dict[str, Any]]:
         led = Ledger(self.repo)
-        ins_groups = [g for g in led.groups.values() if g.instructor_id == instructor_id]
+        ins_groups = [
+            g for g in led.groups.values()
+            if g.instructor_id == instructor_id and getattr(g, "status", "active") != "inactive"
+        ]
         out = []
         for g in sorted(ins_groups, key=lambda gr: gr.group_id):
             cycle = getattr(g, "pay_cycle", "monthly") or "monthly"
@@ -443,9 +523,35 @@ class InstructorService:
                 has_custom_rate=has_custom,
                 pay_cycle=cycle,
                 pay_cycle_label="كل 4 حصص" if cycle == "every_4_lessons" else "شهري",
+                hours_per_lesson=getattr(g, "hours_per_lesson", None),
+                lessons_per_month=getattr(g, "lessons_per_month", None),
                 held_sessions_count=len(held),
             ))
         return out
+
+    def delete(self, instructor_id: int) -> None:
+        """Delete an instructor. Guarded: refuses if the instructor has active groups or held sessions."""
+        led = Ledger(self.repo)
+        ins = led.instructors.get(instructor_id)
+        if not ins:
+            raise ServiceError("المدرب غير موجود.")
+        # Guard: active groups assigned to this instructor (group has active/paused enrollments)
+        active_group_ids = {
+            e.group_id for e in led.enrollments
+            if e.status in ("active", "paused")
+        }
+        active_groups = [g for g in led.groups.values()
+                         if g.instructor_id == instructor_id and g.group_id in active_group_ids]
+        if active_groups:
+            names = ", ".join(g.cost_center for g in active_groups)
+            raise ServiceError(f"لا يمكن حذف المدرب؛ 그는 مسؤول عن مجموعات نشطة: {names}. أزل المجموعات أولاً.")
+        # Guard: any sessions held by this instructor
+        held_sessions = [s for s in led.sessions.values()
+                         if s.instructor_id == instructor_id and s.status == "held"]
+        if held_sessions:
+            raise ServiceError("لا يمكن حذف المدرب؛ هناك سجلات حصص منفذة مسندة إليه.")
+        # Soft-delete: set status to inactive (consistent with no-hard-delete policy)
+        self.repo.update(Sheet.INSTRUCTORS, {"instructor_id": instructor_id}, {"status": "inactive"})
 
     def pending_4_lesson_milestones(self, instructor_id: Optional[int] = None) -> list[dict[str, Any]]:
         led = Ledger(self.repo)
@@ -475,7 +581,7 @@ class InstructorService:
                         continue
                 is_covered = any(
                     p.instructor_id == iid and p.status == "paid"
-                    and (getattr(p, "group_id", None) == g.group_id or getattr(p, "group_id", None) is None)
+                    and getattr(p, "group_id", None) == g.group_id
                     and p.period_from <= s.date <= p.period_to
                     for p in paid_payments
                 )
@@ -600,6 +706,12 @@ class InstructorService:
             methods = sorted({p.method for p in pays})
             net_due = round(gross + bonuses - deductions - paid, 2)
 
+        monthly_summary = None
+        if not gset and session_ids is None:
+            m_info = self.monthly_due(instructor_id, lo.year, lo.month)
+            if m_info["per_group"]:
+                monthly_summary = m_info
+
         return dict(
             name=ins.name,
             phone=ins.phone,
@@ -620,4 +732,5 @@ class InstructorService:
             custom_item_amount=extra_amt,
             notes=(notes or "").strip(),
             payment_id=payment_id,
+            monthly_summary=monthly_summary,
         )

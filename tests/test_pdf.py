@@ -82,3 +82,51 @@ def test_empty_statement_and_long_table_paginate(ctx):
                                           time(9 + (i % 8), 0) if i < 48 else time(21, 0))
     p = ex.export_instructor_statement(ctx, iid, TODAY - timedelta(days=30), TODAY)
     assert _is_pdf(p)
+
+
+def test_customizable_student_report_pdf(ctx):
+    iid, gid, sid, eid = _setup(ctx)
+    ctx.svc.receipts.create(student_id=sid, enrollment_id=eid, amount=1500, cost_center="بايثون أونلاين",
+                            description="اشتراك الشهر الأول")
+    ctx.svc.students.save_assessment(sid, {
+        "expressing_ideas_grade": "5",
+        "communication_grade": "4",
+        "following_instructions_grade": "5",
+        "thinking_grade": "4",
+        "technical_grade": "5",
+        "track": "برمجة",
+        "start_level": "مبتدئ",
+        "assessor": "كريم حسن",
+    })
+
+    # 1. Full report
+    sections = {
+        "personal": True,
+        "enrollment": True,
+        "fee_lines": True,
+        "receipts": True,
+        "attendance": True,
+        "assessment": True,
+        "certificates": True,
+        "notes": True,
+    }
+    p1 = ex.export_student_report(
+        ctx,
+        sid,
+        sections,
+        group_id=gid,
+        d_from=TODAY - timedelta(days=30),
+        d_to=TODAY,
+        hide_financials=False,
+        custom_notes="طالب متميز ومتفاعل في الحصص.",
+    )
+    assert _is_pdf(p1) and "student_report" in p1.name
+
+    # 2. Academic only report (hide financials)
+    p2 = ex.export_student_report(
+        ctx,
+        sid,
+        {"personal": True, "attendance": True, "assessment": True},
+        hide_financials=True,
+    )
+    assert _is_pdf(p2) and "_academic" in p2.name

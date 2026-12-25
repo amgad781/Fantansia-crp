@@ -174,6 +174,40 @@ def _change_password_dialog(ctx: AppContext) -> None:
     d.open()
 
 
+def _exit_app_dialog() -> None:
+    with ui.dialog() as d, ui.card().classes("p-6 gap-3").style("width:380px;max-width:96vw"):
+        with ui.row().classes("items-center gap-2"):
+            ui.icon("power_settings_new", size="24px").style(f"color:{COLORS['danger']}")
+            ui.label("إغلاق البرنامج بالكامل").classes("text-lg font-bold").style(f"color:{COLORS['navy']}")
+        ui.label("هل أنت متأكد من رغبتك في إغلاق برنامج فانتازيا وإنهاء كافة العمليات الخلفية؟") \
+            .classes("text-sm text-gray-600")
+        with ui.row().classes("justify-end gap-2 w-full pt-2"):
+            ui.button("إلغاء", on_click=d.close).props("flat no-caps")
+
+            def do_exit():
+                d.close()
+                ui.notify("جاري إغلاق البرنامج بالكامل...", type="warning", position="top")
+                import asyncio
+                import os
+
+                async def _shutdown():
+                    await asyncio.sleep(0.4)
+                    ui.run_javascript("window.close()")
+                    await asyncio.sleep(0.4)
+                    try:
+                        app.shutdown()
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.3)
+                    os._exit(0)
+
+                asyncio.create_task(_shutdown())
+
+            ui.button("إغلاق نهائي", icon="power_settings_new", on_click=do_exit) \
+                .props("unelevated no-caps color=negative")
+    d.open()
+
+
 def _notifications_bell(ctx: AppContext) -> None:
     try:
         milestones = ctx.svc.instructors.pending_4_lesson_milestones()
@@ -266,6 +300,11 @@ def app_shell(ctx: AppContext, active: NavItem) -> Iterator[None]:
                     ui.icon("key")
                 with ui.item_section():
                     ui.label("تغيير كلمة المرور")
+            with ui.item(on_click=_exit_app_dialog).props("clickable").classes("nav-item text-negative"):
+                with ui.item_section().props("avatar"):
+                    ui.icon("power_settings_new", color="negative")
+                with ui.item_section():
+                    ui.label("إغلاق البرنامج").classes("text-negative font-bold")
         with ui.row().classes("items-center justify-between px-4 py-2.5 w-full"):
             ui.label(f"الإصدار {config.APP_VERSION}").classes("text-xs muted")
             ui.badge("SQLite", color="secondary").props("text-color=white")
@@ -279,7 +318,8 @@ def app_shell(ctx: AppContext, active: NavItem) -> Iterator[None]:
             ui.icon(active.icon, size="22px").style(f"color:{COLORS['primary']}")
             ui.label(active.label).classes("text-lg font-bold").style(f"color:{COLORS['navy']}")
         with ui.row().classes("items-center gap-2"):
-            _notifications_bell(ctx)
+            if session.can("instructors"):
+                _notifications_bell(ctx)
             with ui.column().classes("gap-0 items-end"):
                 ui.label(session.username).classes("text-sm font-bold leading-tight").style(f"color:{COLORS['navy']}")
                 role_key = str(session.role.value if hasattr(session.role, "value") else (session.role or ""))
@@ -288,6 +328,8 @@ def app_shell(ctx: AppContext, active: NavItem) -> Iterator[None]:
                 .props("outline dense no-caps color=secondary").tooltip("تغيير كلمة المرور")
             ui.button(icon="logout", on_click=lambda: logout()) \
                 .props("flat round dense color=primary").tooltip("تسجيل الخروج")
+            ui.button(icon="power_settings_new", on_click=_exit_app_dialog) \
+                .props("flat round dense color=negative").tooltip("إغلاق البرنامج نهائياً وإنهاء العمليات")
 
     # --- content -------------------------------------------------------------------
     with ui.column().classes("w-full gap-4 p-6").style("max-width:1440px;margin-inline:auto"):

@@ -153,6 +153,7 @@ def body_list(ctx: AppContext) -> None:
     def load() -> list[dict]:
         from services.students import transliterate_ar_to_en
         rows = svc.ledger().student_rows(f["q"], f["program"], f["group"] or None, f["status"], f["low"])
+        led = svc.ledger()
         for r in rows:
             r["name_en_label"] = r.get("name_en") or transliterate_ar_to_en(r["name"])
             r["lessons_label"] = lessons_text(r["lessons"])
@@ -160,6 +161,13 @@ def body_list(ctx: AppContext) -> None:
             r["balance_label"] = money(r["balance"])
             r["paid_label"] = money(r["paid"])
             r["warn"] = r["absence_flag"]
+            # Active group id for the remove-from-group action
+            gid = None
+            for e in led.student_enrollments(r["id"]):
+                if e.status in ("active", "paused"):
+                    gid = e.group_id
+                    break
+            r["group_id"] = gid
         return rows
 
     def refresh() -> None:
@@ -206,11 +214,19 @@ def body_list(ctx: AppContext) -> None:
             <q-icon v-if="props.row.warn" name="warning" color="warning" size="18px" class="q-mr-xs">
               <q-tooltip>تجاوز حد الغياب المسموح</q-tooltip></q-icon></q-td>''')
         C.action_buttons(table, [("open", "open_in_new", "فتح الملف", "primary"),
+                                 ("report", "summarize", "تقرير مخصص", "secondary"),
                                  ("pay", "add_card", "إضافة دفعة", "positive"),
                                  ("wa", "chat", "واتساب ولي الأمر", "teal", "props.row.mobile !== '—'"),
+                                 ("remove_group", "remove_circle_outline", "إزالة من المجموعة", "negative", "props.row.group_id !== null"),
                                  ("receipt", "picture_as_pdf", "تصدير آخر إيصال PDF", "grey-8")])
         table.on("rowClick", lambda e: ui.navigate.to(f"/students/{e.args[1]['id']}"))
         table.on("open", lambda e: ui.navigate.to(f"/students/{e.args['id']}"))
+
+        def on_report(e) -> None:
+            st = ctx.svc.ledger().students.get(e.args["id"])
+            if st:
+                student_report_dialog(ctx, st)
+        table.on("report", on_report)
 
         def pay(e) -> None:
             ctx.nav["student_id"] = e.args["id"]
@@ -234,6 +250,20 @@ def body_list(ctx: AppContext) -> None:
                 raise ServiceError("لا توجد إيصالات لهذا الطالب.")
             C.pdf_dialog(ex.export_receipt(ctx, rows[0]["serial"], reprint=True), "تم تصدير الإيصال")
         table.on("receipt", last_receipt)
+
+        @guarded
+        def remove_from_group(e) -> None:
+            sid = int(e.args["id"])
+            gid = e.args.get("group_id")
+            if not gid:
+                raise ServiceError("لا توجد مجموعة نشطة لهذا الطالب.")
+            C.confirm_dialog(
+                f"تأكيد إزالة الطالب من المجموعة؟",
+                lambda: (ctx.svc.students.remove_from_group(sid, int(gid)),
+                         ok("تم إزالة الطالب من المجموعة"),
+                         refresh()),
+                "تأكيد الإزالة", danger=True)
+        table.on("remove_group", remove_from_group)
     refresh()
 
 
@@ -279,10 +309,14 @@ def body_profile(ctx: AppContext, sid: int) -> None:
                 bits += sorted({s.group.cost_center for s in live if s.group})
                 ui.label(" — ".join(bits) or "—").classes("muted")
             with ui.row().classes("gap-2 flex-wrap"):
+                ui.button("إضافة لمجموعة", icon="group_add",
+                          on_click=lambda: _new_enrollment_dialog(ctx, sid)).props("outline no-caps")
                 ui.button("إضافة دفعة", icon="add_card", on_click=lambda: (ctx.nav.update(student_id=sid),
                                                                           ui.navigate.to("/receipts"))) \
                     .props("unelevated no-caps")
 
+                ui.button("تقرير الطالب PDF", icon="summarize",
+                          on_click=lambda: student_report_dialog(ctx, st)).props("unelevated no-caps color=secondary")
                 ui.button("شهادة إتمام PDF", icon="workspace_premium",
                           on_click=lambda: _certificate_dialog(ctx, st, live)).props("outline no-caps color=primary")
                 ui.button("قوالب واتساب", icon="mark_chat_read",
@@ -400,7 +434,7 @@ def _edit_student_dialog(ctx: AppContext, st) -> None:
 
 def _subscription_tab(ctx: AppContext, sid: int, sums: list) -> None:
     with ui.row().classes("w-full justify-end"):
-        ui.button("اشتراك جديد في مجموعة", icon="add", on_click=lambda: _new_enrollment_dialog(ctx, sid)) \
+        ui.button("إضافة لمجموعة أخرى", icon="add", on_click=lambda: _new_enrollment_dialog(ctx, sid)) \
             .props("outline no-caps")
     if not sums:
         with card():
@@ -414,6 +448,10 @@ def _subscription_tab(ctx: AppContext, sid: int, sums: list) -> None:
                     ui.label(f"بداية الاشتراك: {enr.start_date}").classes("muted text-sm")
                 with ui.row().classes("items-center gap-2"):
                     ui.badge(STATUS_AR.get(enr.status, enr.status), color=STATUS_COLOR.get(enr.status, "grey"))
+                    if any(line.item == "monthly" and line.remaining > 0.005 for line in sm.lines):
+                        ui.button("تعديل الاشتراك", icon="edit",
+                                  on_click=lambda e=enr, summary=sm: _edit_monthly_fee_dialog(ctx, e, summary)) \
+                            .props("flat dense no-caps")
                     ui.button("رسوم", icon="add", on_click=lambda e=enr: _add_fee_dialog(ctx, e)).props("flat dense no-caps")
                     ui.button("الحصص", icon="edit", on_click=lambda e=enr: _lessons_dialog(ctx, e)).props("flat dense no-caps")
                     ui.select({"active": "نشط", "paused": "متوقف", "completed": "منتهي", "cancelled": "ملغي"},
@@ -482,6 +520,48 @@ def _add_fee_dialog(ctx: AppContext, enr) -> None:
     d.open()
 
 
+def _edit_monthly_fee_dialog(ctx: AppContext, enr, summary) -> None:
+    monthly_lines = [line for line in summary.lines if line.item == "monthly"]
+    editable = [line for line in monthly_lines if line.remaining > 0.005]
+    if not editable:
+        ui.notify("لا توجد أشهر اشتراك غير مسددة لتعديلها.", type="warning")
+        return
+
+    paid_monthly_due = sum(line.due for line in monthly_lines if line.remaining <= 0.005)
+    other_due = sum(line.due for line in summary.lines if line.item != "monthly")
+    current_fee = editable[0].due
+    with ui.dialog() as d, ui.card().classes("p-5 gap-3").style("min-width:420px;max-width:96vw"):
+        ui.label("تعديل قيمة الاشتراك الشهري").classes("font-bold")
+        ui.label("سيتم تطبيق القيمة الجديدة على الأشهر غير المسددة فقط، مع الحفاظ على المدفوع السابق.") \
+            .classes("text-sm muted")
+        fee = C.num_input("قيمة الاشتراك الشهرية الجديدة", current_fee, "100%", "ج.م", min_=0.01)
+        estimate = ui.label("").classes("text-sm font-bold")
+
+        def update_estimate() -> None:
+            new_due = other_due + paid_monthly_due + float(fee.value or 0) * len(editable)
+            balance = round(new_due - summary.paid, 2)
+            if balance >= 0:
+                estimate.set_text(f"المدفوع: {money(summary.paid)} ج.م — المتبقي المتوقع: {money(balance)} ج.م")
+            else:
+                estimate.set_text(f"المدفوع: {money(summary.paid)} ج.م — رصيد دائن متوقع: {money(-balance)} ج.م")
+
+        fee.on_value_change(lambda _: update_estimate())
+        update_estimate()
+        with ui.row().classes("justify-end gap-2 w-full"):
+            ui.button("إلغاء", on_click=d.close).props("flat no-caps")
+
+            @guarded
+            def save() -> None:
+                updated = ctx.svc.students.update_monthly_fee(enr.enrollment_id, float(fee.value or 0))
+                new_summary = ctx.svc.ledger().summary(enr.enrollment_id)
+                d.close()
+                ok(f"تم تعديل {updated} شهرًا — المتبقي الآن {money(new_summary.remaining_fees)} ج.م")
+                ui.navigate.reload()
+
+            ui.button("حفظ التعديل", on_click=save).props("unelevated no-caps")
+    d.open()
+
+
 def _new_enrollment_dialog(ctx: AppContext, sid: int) -> None:
     st = ctx.svc.ledger().students.get(sid)
     siblings = ctx.svc.students.detect_siblings(st.parent_mobile if st else None, exclude_student_id=sid)
@@ -526,6 +606,152 @@ def _new_enrollment_dialog(ctx: AppContext, sid: int) -> None:
                 ui.navigate.reload()
             ui.button("حفظ", on_click=save).props("unelevated no-caps")
     d.open()
+
+
+def student_report_dialog(ctx: AppContext, st) -> None:
+    """Dialog to customize student report options, filters, sections, and export PDF with low resource overhead."""
+    from datetime import timedelta
+    t_now = today()
+    led = ctx.svc.ledger()
+    enrs = led.student_enrollments(st.student_id)
+    grp_opts: dict[Any, str] = {"": "كل المجموعات"}
+    for e in enrs:
+        g = led.groups.get(e.group_id)
+        if g:
+            grp_opts[str(g.group_id)] = ctx.svc.groups.label(g)
+
+    SECTIONS = [
+        ("personal",      "البيانات الشخصية وبيانات ولي الأمر",       "person",           True),
+        ("enrollment",    "ملخص الاشتراكات ومتابعة الحصص",          "receipt_long",     True),
+        ("fee_lines",     "جدول تفاصيل الأقساط والشهور المستحقة",     "calendar_month",   True),
+        ("receipts",      "سجل المدفوعات والإيصالات المحصلة",       "payments",         True),
+        ("attendance",    "سجل ومؤشرات الحضور والغياب",             "fact_check",       True),
+        ("assessment",    "نتيجة التقييم ومستوى الطالب",            "quiz",             True),
+        ("certificates",  "الشهادات والمستويات المُتمّة",             "workspace_premium",True),
+    ]
+
+    with ui.dialog() as d, ui.card().classes("p-5 gap-3").style("width:660px;max-width:96vw"):
+        with ui.row().classes("w-full items-center justify-between border-b pb-2"):
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("summarize", size="26px", color="primary")
+                with ui.column().classes("gap-0"):
+                    ui.label(f"تقرير الطالب: {st.name_ar}").classes("text-lg font-bold text-primary")
+                    ui.label(f"رقم الطالب #{st.student_id} — خيارات مخصصة واستهلاك خفيف للذاكرة").classes("text-xs text-muted")
+            ui.button(icon="close", on_click=d.close).props("flat dense round")
+
+        # ── 1. Group & Date Filters ──────────────────────────────────────
+        with ui.column().classes("w-full gap-2 p-3 bg-slate-50 dark:bg-slate-800 rounded-lg border"):
+            ui.label("نطاق التقرير والفترة الزمنية (اختياري لتسريع المعالجة)").classes("text-xs font-bold")
+            with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                if len(grp_opts) > 1:
+                    grp_sel = ui.select(grp_opts, value="", label="المجموعة").props("outlined dense").style("width:190px")
+                else:
+                    grp_sel = None
+
+                period_toggle = ui.toggle(
+                    {"all": "كل الفترات", "month": "هذا الشهر", "30d": "آخر 30 يومًا", "90d": "آخر 3 شهور", "custom": "مخصص"},
+                    value="all",
+                ).props("no-caps unelevated toggle-color=primary size=sm")
+
+            with ui.row().classes("items-center gap-2 w-full") as custom_dates_row:
+                d_from_in = DateField("من تاريخ", t_now.replace(day=1), width="160px")
+                d_to_in = DateField("إلى تاريخ", t_now, width="160px")
+            custom_dates_row.set_visibility(False)
+
+            def on_period_change(e):
+                custom_dates_row.set_visibility(e.value == "custom")
+            period_toggle.on_value_change(on_period_change)
+
+        # ── 2. Sections toggles ──────────────────────────────────────────
+        switches: dict[str, ui.switch] = {}
+        with ui.column().classes("w-full gap-2"):
+            with ui.row().classes("w-full items-center justify-between"):
+                ui.label("الأقسام المطلوبة في التقرير").classes("text-sm font-bold")
+                with ui.row().classes("gap-1"):
+                    ui.button("تحديد الكل", on_click=lambda: [s.set_value(True) for s in switches.values()]) \
+                        .props("flat dense size=xs no-caps")
+                    ui.button("إلغاء الكل", on_click=lambda: [s.set_value(False) for s in switches.values()]) \
+                        .props("flat dense size=xs no-caps")
+
+            with ui.grid(columns=2).classes("w-full gap-2"):
+                for key, label, icon, default_val in SECTIONS:
+                    with ui.row().classes("items-center gap-2 p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-700"):
+                        ui.icon(icon, size="18px").classes("text-slate-500")
+                        sw = ui.switch(label, value=default_val).props("dense")
+                        switches[key] = sw
+
+        # ── 3. Academic-only switch ──────────────────────────────────────
+        hide_fin_sw = ui.switch("تقرير أكاديمي وتربوي فقط (إخفاء المبالغ المالية والمستحقات والرسوم)", value=False) \
+            .props("color=accent dense")
+
+        def on_hide_fin(e):
+            if e.value:
+                if "receipts" in switches:
+                    switches["receipts"].set_value(False)
+                if "fee_lines" in switches:
+                    switches["fee_lines"].set_value(False)
+        hide_fin_sw.on_value_change(on_hide_fin)
+
+        # ── 4. Custom Notes / Recommendations ────────────────────────────
+        notes_in = ui.input("ملاحظات أو توصيات الإدارة / المدرب (تُطبع في نهاية التقرير)",
+                            placeholder="مثال: يظهر الطالب تفوقاً في المنطق البرمجي ويُوصى بالترقية للمستوى التالي.") \
+            .props("outlined dense").classes("w-full")
+
+        # ── 5. Actions ───────────────────────────────────────────────────
+        with ui.row().classes("justify-end items-center gap-2 w-full pt-2 border-t"):
+            ui.button("إلغاء", on_click=d.close).props("flat no-caps")
+
+            def _do_export(open_direct: bool = False):
+                selected_secs = {k: sw.value for k, sw in switches.items()}
+                selected_secs["notes"] = bool((notes_in.value or "").strip())
+                if not any(selected_secs.values()):
+                    raise ServiceError("اختر قسمًا واحدًا على الأقل لإدراجه في التقرير.")
+
+                p_val = period_toggle.value
+                d_from = None
+                d_to = None
+                if p_val == "month":
+                    d_from = t_now.replace(day=1)
+                    d_to = t_now
+                elif p_val == "30d":
+                    d_from = t_now - timedelta(days=30)
+                    d_to = t_now
+                elif p_val == "90d":
+                    d_from = t_now - timedelta(days=90)
+                    d_to = t_now
+                elif p_val == "custom":
+                    d_from = d_from_in.get()
+                    d_to = d_to_in.get()
+                    if d_from and d_to and d_from > d_to:
+                        raise ServiceError("بداية الفترة بعد نهايتها.")
+
+                grp_val = grp_sel.value if grp_sel and grp_sel.value else None
+
+                path = ex.export_student_report(
+                    ctx,
+                    st.student_id,
+                    selected_secs,
+                    group_id=grp_val,
+                    d_from=d_from,
+                    d_to=d_to,
+                    hide_financials=hide_fin_sw.value,
+                    custom_notes=(notes_in.value or "").strip(),
+                )
+                d.close()
+                if open_direct:
+                    ex.print_path(path)
+                else:
+                    C.pdf_dialog(path, f"تم إنشاء تقرير الطالب — {st.name_ar}")
+
+            ui.button("طباعة / فتح مباشر", icon="print", on_click=guarded(lambda: _do_export(True))) \
+                .props("outline no-caps color=secondary")
+            ui.button("تصدير ومعاينة PDF", icon="picture_as_pdf", on_click=guarded(lambda: _do_export(False))) \
+                .props("unelevated no-caps color=primary")
+
+    d.open()
+
+
+_student_report_dialog = student_report_dialog
 
 
 def _leads_dialog(ctx: AppContext) -> None:
@@ -577,9 +803,12 @@ def _leads_dialog(ctx: AppContext) -> None:
 
         @guarded
         def del_l(e) -> None:
-            svc.students.delete_lead(int(e.args["id"]))
-            set_rows(lt, svc.students.list_leads())
-            ok("تم الحذف من قائمة الانتظار")
+            C.confirm_dialog(
+                "تأكيد حذف السجل من قائمة الانتظار؟",
+                lambda: (svc.students.delete_lead(int(e.args["id"])),
+                         set_rows(lt, svc.students.list_leads()),
+                         ok("تم الحذف من قائمة الانتظار")),
+                "تأكيد الحذف", danger=True)
 
         lt.on("contact", mark_contacted)
         lt.on("convert", convert_lead)
@@ -649,9 +878,12 @@ def _certificates_tab(ctx: AppContext, st, live_sums: list) -> None:
 
         @guarded
         def remove_cert(e) -> None:
-            svc.students.delete_certificate(int(e.args["cert_id"]))
-            set_rows(ct, load_rows())
-            ok("تم حذف الشهادة من السجل")
+            C.confirm_dialog(
+                "تأكيد حذف الشهادة من سجل الطالب؟",
+                lambda: (svc.students.delete_certificate(int(e.args["cert_id"])),
+                         set_rows(ct, load_rows()),
+                         ok("تم حذف الشهادة من السجل")),
+                "تأكيد الحذف", danger=True)
 
         ct.on("pdf", reprint_cert)
         ct.on("del_cert", remove_cert)
@@ -669,8 +901,8 @@ def _certificate_dialog(ctx: AppContext, st, live_sums: list, on_saved=None) -> 
             def_inst = ins.name
     with ui.dialog() as d, ui.card().classes("p-5 gap-3").style("width:480px;max-width:96vw"):
         ui.label(f"إصدار شهادة إتمام مستوى PDF — {st.name_ar}").classes("text-lg font-bold")
-        prog_in = ui.select(progs, label="البرنامج التعليمي", value=def_prog,
-                            new_value_mode="add-unique", with_input=True).props("outlined dense").classes("w-full")
+        # Free-text course name (user can type any course name for the certificate)
+        prog_in = ui.input("اسم البرنامج التعليمي (يُكتب في الشهادة)", value=def_prog).props("outlined dense").classes("w-full")
         lvl_in = ui.select(config.LEVELS_AR, label="المستوى / الدبلومة", value=def_lvl,
                            new_value_mode="add-unique", with_input=True).props("outlined dense").classes("w-full")
         grade_in = ui.select(["امتياز مع مرتبة الشرف (Excellent)", "امتياز (Distinction)", "جيد جدًا (Very Good)", "اجتياز بنجاح (Pass)"],

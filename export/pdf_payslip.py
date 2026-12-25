@@ -1,10 +1,10 @@
-"""Employee payslip (A5) and the all-employees monthly summary (A4)."""
+"""Employee payslip (A4) and the all-employees monthly summary (A4)."""
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-from reportlab.lib.pagesizes import A4, A5
+from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 from reportlab.platypus import Spacer, TableStyle
@@ -18,9 +18,9 @@ def build_payslip_pdf(path: Path, d: dict[str, Any], user: str = "") -> Path:
     P.register_fonts()
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    W, H = A5
-    M = 11 * mm
-    c = canvas.Canvas(str(path), pagesize=A5)
+    W, H = A4
+    M = 15 * mm
+    c = canvas.Canvas(str(path), pagesize=A4)
     c.setTitle(f"كشف راتب - {d['name']}")
     y = P.header(c, W, H, M, "كشف راتب شهري")
     P.draw_c(c, W / 2, y - 4 * mm, "كشف راتب", P.BOLD, 17, P.RED)

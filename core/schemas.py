@@ -255,6 +255,9 @@ class Group(Row):
     pay_cycle: PayCycle = PayCycle.MONTHLY
     schedule: Optional[str] = None
     mode: Mode = Mode.ONSITE
+    status: EntityStatus = EntityStatus.ACTIVE
+    hours_per_lesson: Optional[float] = Field(default=None, ge=0)
+    lessons_per_month: Optional[int] = Field(default=None, ge=0)
 
 
 class Enrollment(Row):
@@ -290,6 +293,9 @@ class Receipt(Row):
     settled_by: Optional[str] = None
     bank_ref: Optional[str] = None
     payment_screenshot: Optional[str] = None   # relative path to uploaded image
+    bank_received_amount: Optional[Money] = Field(default=None, ge=0)
+    card_fee_percent: float = Field(default=0.0, ge=0, le=100)
+    received_from: Optional[str] = None   # who handed over the cash (e.g. a parent name)
 
     @model_validator(mode="after")
     def _default_settlement(self) -> "Receipt":
@@ -410,6 +416,7 @@ class Expense(Row):
     amount: Money = Field(gt=0)
     description: Optional[str] = None
     category: str = "أخرى"
+    method: PaymentMethod = PaymentMethod.CASH      # طريقة الدفع: نقدي / فيزا / إنستا باي / فودافون كاش
     recipient: Optional[str] = None
     attachment: Optional[str] = None
     user: str = ""

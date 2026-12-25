@@ -1,9 +1,10 @@
-"""Authentication, roles, granular permissions, and the in-process session."""
+"""Authentication, roles, granular permissions, and per-client sessions."""
 from __future__ import annotations
 
+import secrets
 import time
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 import bcrypt
 
@@ -11,6 +12,86 @@ import config
 from core.audit import Action, AuditService
 from core.excel_repo import ExcelRepository
 from core.schemas import Role, Sheet, User
+
+# ----------------------------------------------------------------------------
+# Per-browser-session state (fixes A3: cross-user session leakage in browser/server mode).
+# A single process-wide Session is fine for native single-user mode / unit tests,
+# but in NiceGUI server/browser mode every browser session must get its own
+# Session keyed by a persistent per-browser token stored in app.storage.user
+# (NOT id(ui.context.client), which changes on every @ui.page navigation).
+# ----------------------------------------------------------------------------
+_client_sessions: dict[str, "Session"] = {}
+_default_session: Optional["Session"] = None
+
+
+def _browser_session_key() -> Optional[str]:
+    """Return a stable per-browser-session key via NiceGUI's user storage, or None."""
+    try:
+        import nicegui  # deferred: nicegui is imported before core.auth at runtime
+        client = nicegui.ui.context.client
+        if client is None or getattr(nicegui.app.storage, "secret", None) is None:
+            return None
+        sid = nicegui.app.storage.user.get("_fantasia_sid")
+        if not sid:
+            sid = secrets.token_urlsafe(24)
+            nicegui.app.storage.user["_fantasia_sid"] = sid
+        return str(sid)
+    except RuntimeError:
+        return None
+
+
+def _evict_stale_sessions() -> None:
+    """Drop expired/idle browser sessions to prevent unbounded memory growth."""
+    if len(_client_sessions) <= 64:
+        return
+    max_idle = config.AUTO_LOGOUT_MINUTES * 60
+    stale = [k for k, s in _client_sessions.items() if s.idle_seconds() > max_idle]
+    for k in stale:
+        _client_sessions.pop(k, None)
+
+
+def current_session() -> "Session":
+    """Resolve the Session for the current browser session (or default fallback)."""
+    global _default_session
+    key = _browser_session_key()
+    if key is not None:
+        if key not in _client_sessions:
+            _evict_stale_sessions()
+            _client_sessions[key] = Session()
+        return _client_sessions[key]
+    if _default_session is None:
+        _default_session = Session()
+    return _default_session
+
+
+def set_default_session(session: "Session") -> None:
+    """Backward-compat hook used by unit tests: the default session is the test session."""
+    global _default_session
+    _default_session = session
+
+
+# ----------------------------------------------------------------------------
+# CSRF protection (fixes A4).
+# Per-client CSRF token stored alongside the session; state-changing actions
+# in browser/server mode should present a matching token.
+# ----------------------------------------------------------------------------
+def csrf_token() -> str:
+    """Per-client CSRF token (lazily created)."""
+    import secrets
+    sess = current_session()
+    # Session is a dataclass(frozen) for CurrentUser but Session itself is mutable;
+    # stash the token in a private attribute.
+    token = getattr(sess, "_csrf_token", None)
+    if token is None:
+        token = secrets.token_urlsafe(32)
+        sess._csrf_token = token
+    return token
+
+
+def validate_csrf(token: Optional[str]) -> None:
+    """Raise AuthError if the supplied CSRF token does not match the client's token."""
+    if not token or token != getattr(current_session(), "_csrf_token", None):
+        raise AuthError("انتهت صلاحية الجلسة، يرجى إعادة التحميل والمحاولة مرة أخرى.")
 
 # ----------------------------------------------------------------------------
 # Permissions (section 1). Feature key -> default roles allowed.
@@ -153,9 +234,17 @@ class AuthService:
     default_features_for_role = staticmethod(default_features_for_role)
     parse_permissions = staticmethod(parse_permissions)
 
-    def __init__(self, repo: ExcelRepository, audit: AuditService, session: Session):
-        self.repo, self.audit, self.session = repo, audit, session
+    def __init__(self, repo: ExcelRepository, audit: AuditService, session):
+        """`session` may be a Session instance (native mode / tests) or a callable
+        returning the current client's Session (browser/server per-client mode)."""
+        self.repo, self.audit = repo, audit
+        self._session_getter: Callable[[], Session] = (
+            session if callable(session) else lambda: session
+        )
         self._failures: dict[str, list[float]] = {}
+
+    def _session(self) -> Session:
+        return self._session_getter()
 
     # ---- users ----
     def has_users(self) -> bool:
@@ -191,9 +280,9 @@ class AuthService:
                                    {"role": role.value if isinstance(role, Role) else role,
                                     "permissions": perms_str,
                                     "status": status})
-        if self.session.user and self.session.username == username:
+        if self._session().user and self._session().username == username:
             r = Role(updated.role)
-            self.session.login(CurrentUser(username, r, parse_permissions(updated.permissions, r)))
+            self._session().login(CurrentUser(username, r, parse_permissions(updated.permissions, r)))
         return updated
 
     def first_run_setup(self, owner: tuple[str, str], receptionist: tuple[str, str]) -> None:
@@ -262,12 +351,12 @@ class AuthService:
         self.audit.log(Action.LOGIN, Sheet.USERS.value, username, user=username)
         r = Role(user.role)
         current = CurrentUser(user.username, r, parse_permissions(getattr(user, "permissions", None), r))
-        self.session.login(current)                       # only after the audit write succeeded
+        self._session().login(current)                       # only after the audit write succeeded
         return current
 
     def logout(self, reason: str = Action.LOGOUT) -> None:
         try:
-            if self.session.is_authenticated:
-                self.audit.log(reason, Sheet.USERS.value, self.session.username)
+            if self._session().is_authenticated:
+                self.audit.log(reason, Sheet.USERS.value, self._session().username)
         finally:
-            self.session.logout()                         # never stay logged in
+            self._session().logout()                         # never stay logged in

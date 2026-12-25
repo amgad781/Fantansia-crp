@@ -38,6 +38,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 ; Copy all binaries and assets from PyInstaller dist folder
 Source: "dist\FantasiaCRP\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "START_FANTASIA.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "START_FANTASIA_SAFE_MODE.bat"; DestDir: "{app}"; Flags: ignoreversion
 ; Ensure empty data directory exists with write permissions for standard users
 Source: "assets\icon.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 
@@ -50,9 +52,10 @@ Name: "{app}\data\logs"; Permissions: users-full
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\icon.ico"
+Name: "{group}\{#MyAppName} (Safe Mode - No GPU)"; Filename: "{app}\START_FANTASIA.bat"; IconFilename: "{app}\assets\icon.ico"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\icon.ico"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName} (Safe Mode - No GPU)"; Filename: "{app}\START_FANTASIA.bat"; IconFilename: "{app}\assets\icon.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
-

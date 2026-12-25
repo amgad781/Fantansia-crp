@@ -1,11 +1,11 @@
-"""Cash receipt PDF (A5) — layout matches the Word template 'تصميم إيصال استلام - أكاديمية فانتازيا'."""
+"""Cash receipt PDF (A4) — layout matches the Word template 'تصميم إيصال استلام - أكاديمية فانتازيا'."""
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import A5
+from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
@@ -31,7 +31,7 @@ _VALUE_W_FRAC = 0.62
 
 def build_receipt_pdf(path: Path, d: dict[str, Any], reprint: bool = False) -> Path:
     """
-    Generate an A5 receipt whose layout mirrors the Word reference document:
+    Generate an A4 receipt whose layout mirrors the Word reference document:
 
       • Logo + academy name + full name subtitle  (header)
       • Coloured band: "إيصال استلام | رقم الإيصال: XXXXXX"
@@ -49,10 +49,16 @@ def build_receipt_pdf(path: Path, d: dict[str, Any], reprint: bool = False) -> P
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    W, H = A5          # 148 mm × 210 mm
-    M = 10 * mm        # page margin
-    c = canvas.Canvas(str(path), pagesize=A5)
+    W, H = A4          # 210 mm × 297 mm
+    M = 15 * mm        # page margin (slightly larger for A4)
+    c = canvas.Canvas(str(path), pagesize=A4)
     c.setTitle(f"إيصال استلام {d['serial']}")
+
+    # ── WATERMARKS (opaque light tint drawn behind content; avoids /CA alpha ExtGState) ──
+    if d.get("status") == "reversed":
+        _watermark(c, W, H, "ملغي", colors.HexColor("#F5B7B1"), 70)
+    elif reprint:
+        _watermark(c, W, H, "نسخة", colors.HexColor("#E5E7EB"), 60)
 
     # ── HEADER ─────────────────────────────────────────────────────────────
     y = _header(c, W, H, M, d)
@@ -74,7 +80,7 @@ def build_receipt_pdf(path: Path, d: dict[str, Any], reprint: bool = False) -> P
     value_w = usable * _VALUE_W_FRAC
 
     rows = [
-        ("استلمنا من السيد/ة",        d["student_name"],          True,  10.5),
+        ("استلمنا من السيد/ة",        d.get("received_from") or d["student_name"], True,  10.5),
         ("اسم الطالب / المتدرب",      d["student_name"],          True,  10.5),
         ("اسم الدبلومة / النشاط",     d.get("description") or "—", False, 9.5),
         ("المبلغ المدفوع",
@@ -146,12 +152,6 @@ def build_receipt_pdf(path: Path, d: dict[str, Any], reprint: bool = False) -> P
     # ── FOOTER ─────────────────────────────────────────────────────────────
     P.footer(c, W, M, d.get("user", ""))
 
-    # ── WATERMARKS ─────────────────────────────────────────────────────────
-    if d.get("status") == "reversed":
-        _watermark(c, W, H, "ملغي", colors.Color(0.78, 0.16, 0.16, alpha=0.28), 70)
-    elif reprint:
-        _watermark(c, W, H, "نسخة", colors.Color(0.4, 0.4, 0.4, alpha=0.16), 60)
-
     c.showPage()
     c.save()
     return path
@@ -172,8 +172,8 @@ def _header(c: canvas.Canvas, W: float, H: float, M: float, d: dict) -> float:
     logo_y    = top - logo_size
     if config.LOGO_FILE.exists():
         try:
-            c.drawImage(str(config.LOGO_FILE), logo_x, logo_y,
-                        logo_size, logo_size, preserveAspectRatio=True, mask="auto")
+            P.draw_image_safe(c, config.LOGO_FILE, logo_x, logo_y,
+                              logo_size, logo_size, preserve_aspect_ratio=True)
         except Exception:
             pass
 

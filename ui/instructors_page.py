@@ -103,7 +103,11 @@ def body(ctx: AppContext) -> None:
         with ui.row().classes("w-full items-center gap-3"):
             C.search_box("ابحث باسم المدرب", lambda v: (f.update(q=v), refresh()), "260px")
             grp_opts: dict[Any, str] = {"": "كل المجموعات"}
-            grp_opts.update({g.group_id: svc.groups.label(g) for g in svc.ledger().groups.values()})
+            grp_opts.update({
+                g.group_id: svc.groups.label(g)
+                for g in svc.ledger().groups.values()
+                if getattr(g, "status", "active") != "inactive"
+            })
             ui.select(grp_opts, value="", label="المجموعة",
                       on_change=lambda e: (f.update(group=e.value or ""), refresh())) \
                 .props("outlined dense").style("width:230px")
@@ -131,7 +135,8 @@ def body(ctx: AppContext) -> None:
                                  ("pay", "payments", "تسجيل دفعة", "positive", "props.row.can_pay"),
                                  ("cycles", "tune", "نظام صرف المجموعات (شهري / كل 4 حصص)", "secondary"),
                                  ("custom_pdf", "settings", "طباعة مخصصة (مجموعة / أشهر / حصص / بند)", "grey-8"),
-                                 ("pdf", "picture_as_pdf", "تصدير كشف PDF", "grey-8")])
+                                 ("pdf", "picture_as_pdf", "تصدير كشف PDF", "grey-8"),
+                                 ("delete", "delete", "حذف المدرب", "negative")])
         tot = ui.label("").classes("font-bold text-sm p-2 rounded-lg").style("background:var(--c-primary-light)")
         table.on("rowClick", lambda e: _details(ctx, e.args[1]["instructor_id"], current_period(), refresh))
         table.on("details", lambda e: _details(ctx, e.args["instructor_id"], current_period(), refresh))
@@ -149,6 +154,17 @@ def body(ctx: AppContext) -> None:
             C.pdf_dialog(ex.export_instructor_statement(ctx, e.args["instructor_id"], lo, hi, group_id=gid),
                          "تم تصدير كشف المدرب")
         table.on("pdf", pdf)
+
+        @guarded
+        def delete_instructor(e) -> None:
+            iid = int(e.args["instructor_id"])
+            C.confirm_dialog(
+                "تأكيد حذف المدرب؟",
+                lambda: (svc.instructors.delete(iid),
+                         ok("تم حذف المدرب"),
+                         refresh()),
+                "تأكيد الحذف", danger=True)
+        table.on("delete", delete_instructor)
 
     @guarded
     def export_all() -> None:
@@ -350,21 +366,30 @@ def _edit_instructor_dialog(ctx: AppContext, instructor_id: int, on_saved=None) 
                         gid = g["group_id"]
                         with ui.column().classes("w-full gap-1 p-2 rounded-lg bg-white border mb-1"):
                             with ui.row().classes("w-full items-center justify-between"):
-                                ui.label(f"{g['label']} {('— ' + g['schedule']) if g['schedule'] else ''}").classes("font-bold text-xs")
+                                ui.label(g["label"]).classes("font-bold text-xs")
                                 ui.label(f"الحصص المنفذة: {g['held_sessions_count']}").classes("text-[11px] muted")
                             with ui.row().classes("w-full items-center gap-2 no-wrap"):
                                 g_rate = C.num_input(
                                     "سعر ساعة المجموعة",
                                     g["custom_rate"] if g.get("has_custom_rate") else None,
                                     "48%",
-                                    "ج.م / س (فارغ = أساسي)",
+                                    "ج.م/س",
                                     min_=0,
                                 )
                                 g_cycle = ui.toggle(
                                     {"monthly": "شهري", "every_4_lessons": "كل 4 حصص"},
                                     value=g["pay_cycle"],
                                 ).props("dense no-caps unelevated toggle-color=primary")
-                                group_inputs[gid] = {"rate": g_rate, "cycle": g_cycle}
+                            with ui.row().classes("w-full gap-2 pt-1") as g_monthly_box:
+                                g_hpl = C.num_input("ساعات الحصة", g.get("hours_per_lesson"), "48%", "ساعة", min_=0)
+                                g_lpm = C.num_input("عدد الحصص في الشهر", g.get("lessons_per_month"), "48%", "حصة", min_=0)
+                            g_monthly_box.bind_visibility_from(g_cycle, "value", value="monthly")
+                            group_inputs[gid] = {
+                                "rate": g_rate,
+                                "cycle": g_cycle,
+                                "hours_per_lesson": g_hpl,
+                                "lessons_per_month": g_lpm,
+                            }
 
                     if groups:
                         def _apply_all() -> None:
@@ -386,7 +411,15 @@ def _edit_instructor_dialog(ctx: AppContext, instructor_id: int, on_saved=None) 
                 for gid, inp in group_inputs.items():
                     val = inp["rate"].value
                     r_f = float(val) if val is not None and str(val).strip() != "" else None
-                    g_cfg[gid] = {"rate": r_f, "pay_cycle": inp["cycle"].value}
+                    cyc_v = inp["cycle"].value
+                    hpl_v = inp["hours_per_lesson"].value
+                    lpm_v = inp["lessons_per_month"].value
+                    g_cfg[gid] = {
+                        "rate": r_f,
+                        "pay_cycle": cyc_v,
+                        "hours_per_lesson": float(hpl_v) if (cyc_v == "monthly" and hpl_v is not None) else None,
+                        "lessons_per_month": int(lpm_v) if (cyc_v == "monthly" and lpm_v is not None) else None,
+                    }
                 svc.instructors.update_payment_system(
                     instructor_id,
                     name=name_in.value or ins.name,
@@ -677,7 +710,7 @@ def _custom_print_dialog(ctx: AppContext, instructor_id: int | None = None,
             )
             d.close()
             if open_direct:
-                ex.open_path(path)
+                ex.print_path(path)
             else:
                 C.pdf_dialog(path, f"تم إنشاء {doc_title.value}")
 
